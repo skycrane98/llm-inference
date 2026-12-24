@@ -1,0 +1,7 @@
+# Local-only notes and tooling
+*.md
+.claude/
+
+# Public documentation
+!/README.md
+!/docs/steps/*.md
