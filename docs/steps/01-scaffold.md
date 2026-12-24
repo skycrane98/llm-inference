@@ -1,6 +1,6 @@
 # Step 01: Project skeleton and build
 
-**Task:** 01 · **PR:** PR_LINK_1 · **Previous step:** none, this is the first
+**Task:** 01 · **PR:** [#2](https://github.com/skycrane98/llm-inference/pull/2) (build), part 2 to follow (interface and GPU lock) · **Previous step:** none, this is the first
 
 ## In short
 
