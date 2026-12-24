@@ -1,0 +1,35 @@
+[project]
+name = "llm-inference"
+version = "0.1.0"
+description = "A local LLM inference engine, built step by step from PyTorch to custom CUDA kernels"
+requires-python = "==3.12.*"
+license = "Apache-2.0"
+dependencies = ["numpy>=2.5"]
+
+[dependency-groups]
+dev = [
+    "clang-format==23.1.8", # exact: other versions format differently
+    "nanobind>=3.1,<4",
+    "pytest>=9.2",
+    "ruff==0.17.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = "python"
+module-name = "llm_inference"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = ["gpu: needs an NVIDIA GPU and the compiled CUDA module"]
+
+[tool.ruff]
+line-length = 100
+src = ["python", "tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]

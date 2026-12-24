@@ -5,3 +5,14 @@
 # Public documentation
 !/README.md
 !/docs/steps/*.md
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Build output
+/build/
+*.pyd
+*.so
