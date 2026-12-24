@@ -1,6 +1,6 @@
 # Step 04: Model loader and attention layers in PyTorch
 
-**Task:** 04 · **PR:** PR_LINK · **Previous step:** [01, project skeleton](01-scaffold.md)
+**Task:** 04 · **PR:** [#4](https://github.com/skycrane98/llm-inference/pull/4) · **Previous step:** [01, project skeleton](01-scaffold.md)
 
 ## In short
 
