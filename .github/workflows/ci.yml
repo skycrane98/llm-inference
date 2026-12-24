@@ -9,14 +9,14 @@ permissions:
   contents: read
 
 jobs:
-  # GitHub's free machines have no GPU, so this never builds the CUDA code. Tests marked "gpu" are
-  # run by hand on the laptop.
+  # GitHub's free machines have no GPU, so this never builds the CUDA code. Tests marked "gpu" or
+  # "model" (they need downloaded weights) are run by hand on the laptop.
   cpu:
     runs-on: windows-latest # the project targets native Windows
     steps:
       # Pinned to exact commits: a tag could later be moved to different code.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv sync --locked
+      - run: uv sync --locked --no-group gpu --group cpu # the small PyTorch without CUDA
       - run: uv run --no-sync python tools/check.py
-      - run: uv run --no-sync pytest -m "not gpu"
+      - run: uv run --no-sync pytest -m "not gpu and not model"
