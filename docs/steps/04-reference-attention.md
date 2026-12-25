@@ -42,6 +42,7 @@ Example with three tokens, where the comparison gives the scores 2, 1 and 0. Sof
 
 - Small models reuse the embedding table as output layer ("tied"). The 27B has a separate one. `tensor("lm_head.weight")` works for both.
 - Tensors are read one at a time. Loading everything at once is simpler, but the 27B needs 55.6 GB.
+- `tensor` returns a copy. Without it, the tensor points into the file, and Windows reserves memory for the whole file for as long as the tensor exists. Six small tensors of the 0.8B, 0.04 GiB together, reserved 9.8 GiB, and loading many of them crashed.
 
 **3. [`tokenizer.py`](../../python/llm_inference/model/tokenizer.py): text to tokens.** Each model brings its own chat template, a small program that formats a conversation. The 27B's template contains a tag, `{% generation %}`, that standard Jinja does not know, so the class `_GenerationTag` adds it. The small models have no `generation_config.json`, so for them the stop tokens come from two other files.
 
@@ -71,16 +72,26 @@ Dividing by the reference makes layers with large and small numbers comparable. 
 
 ### Where the error comes from
 
-The model computes in **BF16**, a 16-bit format with only 8 significant binary digits. After 1, the next number it can store is 1.0078. After 256, it is 258. Every result is rounded to the nearest number that exists.
+The model stores its numbers in **BF16**, a 16-bit format with only 8 significant binary digits. After 1, the next number it can store is 1.0078. After 256, it is 258.
 
-Because of the rounding, the order of additions matters:
+Calculating happens in **FP32**, which has 24 significant binary digits. Each step, such as a matrix product, multiplies and adds in FP32 and rounds its result to BF16 once:
 
 ```
-(256 + 1) + 1  =  256 + 1  =  256      257 does not exist, so the 1 is lost, twice
-256 + (1 + 1)  =  256 + 2  =  258      correct
+BF16 inputs → multiply and add in FP32 → round to BF16 → next step
 ```
 
-A matrix product adds thousands of numbers. PyTorch uses different code for one row than for many rows, and that code may add in a different order. Processing a text at once and processing it token by token can therefore round differently, although the formula is the same.
+This is how Hugging Face's version works. Our layers do the same, and the CUDA kernels will too.
+
+FP32 also rounds, but much more finely. Adding thousands of numbers in a different order changes only the last digits of the sum, and rounding to BF16 usually removes that difference. Sometimes, however, the sum lies almost exactly between two BF16 numbers, here 1 and 1.0078125:
+
+```
+added in one order:      1.0039061  →  1
+added in another order:  1.0039064  →  1.0078125      the middle is 1.00390625
+```
+
+A tiny difference has become a step of 0.8%. This is rare: in a matrix product of the MLP, adding in FP32 ourselves gave the same BF16 number as PyTorch in more than 99.9% of cases. The few others are the error we measure.
+
+PyTorch uses different code for one row than for many rows, and that code may add in a different order. Processing a text at once and processing it token by token can therefore give different results, although the formula is the same.
 
 We checked where the difference first appears, by running each operation both ways on the same input:
 
@@ -93,25 +104,27 @@ We checked where the difference first appears, by running each operation both wa
 
 Only the matrix products differ. By the end of the layer, these small differences have grown to about 0.001.
 
-RMSNorm calculates in FP32 inside, which has 24 significant binary digits, and rounds to BF16 once at the end.
+RMSNorm is a single step: it stays in FP32 until the end, and rounds to BF16 once.
 
 ### How the limits were chosen
 
-A limit must be above normal rounding, or correct code fails. To see how large normal rounding gets, we compared Hugging Face's own layers in BF16 with the same layers in FP32, on 700 tokens of real text:
+There is no official standard for this. A limit must be above normal differences, or correct code fails. A CUDA kernel will use the same precision as the reference but add numbers in its own order. So we wrote the layers that way, with the additions shuffled and split into partial sums, and compared them with Hugging Face's. The table shows the worst layer over five texts, on the CPU:
 
-| Layer | Error from BF16 rounding | Limit |
+| Layer | Normal difference | Limit |
 |---|---|---|
-| RMSNorm | 0.0017 | 0.005 |
-| MLP | 0.0044 | 0.01 |
-| Attention | 0.015 | 0.03 |
+| RMSNorm | 0.0003 | 0.0005 |
+| MLP | 0.0005 | 0.001 |
+| Attention | 0.0019 | 0.005 |
 
-The limits are 2 to 3 times the normal error. PyTorch stays far below them today. The room is for the CUDA kernels, which will add numbers in their own order.
+The limits are 1.6 to 2.6 times the normal difference. RMSNorm has the smallest margin. Its number comes from adding the squares one by one, which is the least accurate order.
+
+The size of the margin is our choice, and the measurement uses the 0.8B on a CPU. It must be repeated with the real 27B weights, and separately for INT4.
 
 ### What the limits catch
 
 We broke attention on purpose and measured the error (in FP32, so that rounding does not disturb the measurement; worst layer):
 
-| Mistake | Error | Above the limit of 0.03? |
+| Mistake | Error | Above the limit of 0.005? |
 |---|---|---|
 | RMSNorm without the "1 +" | 0.94 | yes |
 | Gate split down the middle | 3.7 | yes |
@@ -121,7 +134,9 @@ We broke attention on purpose and measured the error (in FP32, so that rounding 
 | RoPE base 1,000,000, not 10,000,000 | 0.17 | yes |
 | Epsilon 0.00001, not 0.000001 | 0.00006 | **no** |
 
-The last one is smaller than BF16 rounding, so no BF16 comparison can find it. That value is read from the model's settings, and a separate test checks the reading.
+The last one is smaller than the normal difference, so this comparison cannot find it. That value is read from the model's settings, and a separate test checks the reading.
+
+The limits also catch a kernel that does not follow the official precision. Keeping FP32 between the steps, and rounding only at the end of the layer, is more accurate, but it is not what the reference does. On ordinary text the error is then about 0.004 for the MLP and 0.015 for attention, above both limits.
 
 ## Run it yourself
 
@@ -155,7 +170,7 @@ uv run python tools/gpu_lock.py acquire --task 04
 uv run pytest
 ```
 
-Expected: `84 passed`, in about 20 seconds. The kernel tests from step 01 need the finished build (`uv run python tools/build.py`).
+Expected: `85 passed`, in about 20 seconds. The kernel tests from step 01 need the finished build (`uv run python tools/build.py`).
 
 | If you see | Do this |
 |---|---|
@@ -168,7 +183,7 @@ Expected: `84 passed`, in about 20 seconds. The kernel tests from step 01 need t
 uv run pytest tests/reference -s
 ```
 
-Expected: `11 passed`, and one line for each comparison, such as `Attention token by token, 0.8B on cuda: worst error 0.001137 over 6 layers, limit 0.03`. Your last digits may differ on other hardware.
+Expected: `11 passed`, and one line for each comparison, such as `Attention token by token, 0.8B on cuda: worst error 0.001137 over 6 layers, limit 0.005`. Your last digits may differ on other hardware.
 
 ```powershell
 uv run python tools/gpu_lock.py release --task 04
@@ -180,16 +195,17 @@ Without an NVIDIA GPU or without the models, run `uv run pytest -m "not gpu and 
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| All tests | 84 passed | 84 passed |
+| All tests | 85 passed | 84 passed |
 | Norm, 0.8B on cuda | 0.000000 | 0.000000 |
 | MLP, 0.8B on cuda | 0.000000 | 0.000000 |
 | Attention whole text, 0.8B on cuda | 0.000000 | 0.000000 |
 | Attention token by token, 0.8B on cuda | 0.001137 | 0.001137 |
 
-The numbers come from part 3. Official results recorded on 2026-12-24, on an RTX 5090 Laptop GPU. If you follow this guide on another machine, compare your results with these.
+The numbers come from part 3. Official results recorded on 2026-12-24, on an RTX 5090 Laptop GPU, before one test for the weight loader was added and the limits were made stricter. If you follow this guide on another machine, compare your results with these.
 
 ## What we learned
 
+- BF16 is how results are stored, not how they are calculated. Our first limits came from a comparison with FP32 from start to end, which is not how the model runs. They were 6 to 10 times looser than the ones we use now.
 - Keeping Hugging Face's order of operations gives identical bits, not just close ones. Any difference in the whole-text test now means that something changed.
 - The 0.8B cannot replace the 27B in every test. It has 4 query heads per key/value head and the 27B has 6. In the DeltaNet layers it has as many value heads as key heads, while the 27B has 3 times as many. The next step needs tests at 27B sizes too.
 - The 27B's settings include `output_gate_type: swish`, which the 0.8B does not have. It is another name for the SiLU gate already used in the DeltaNet layers. It does not affect attention, whose gate is a sigmoid.
@@ -202,10 +218,10 @@ The numbers come from part 3. Official results recorded on 2026-12-24, on an RTX
    Keys and values of earlier tokens never change. Without a cache, every new token would mean computing them again for the whole text.
    </details>
 
-2. `(256 + 1) + 1` gives 256 in BF16. Why?
+2. Two programs add the same numbers in a different order. Why are the BF16 results almost always equal, but not always?
    <details><summary>Answer</summary>
 
-   BF16 has 8 significant binary digits, so above 256 only even numbers exist. 257 is rounded to 256, and the same happens to the second 1.
+   Both add in FP32, so the sums differ only in the last digits. Rounding to BF16 usually removes that difference. If the sum is almost exactly between two BF16 numbers, the difference decides which of them is chosen.
    </details>
 
 3. Why compare layer by layer, and not only the final output?

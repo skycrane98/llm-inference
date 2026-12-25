@@ -1,6 +1,7 @@
 """Compares our PyTorch layers with Hugging Face's, one layer at a time on identical inputs.
 
-All tests use BF16, the precision in which the model computes. To see the measured errors:
+All tests use the model's own precision: each step calculates in FP32 and stores its result in BF16.
+To see the measured errors:
 
     uv run pytest tests/reference -s
 """
@@ -18,9 +19,9 @@ from llm_inference.reference.layers import MLP, GatedAttention, KVCache, RMSNorm
 
 # Largest accepted relative error in BF16. docs/steps/04-reference-attention.md explains where
 # such errors come from and how these limits were chosen.
-NORM_LIMIT = 0.005
-MLP_LIMIT = 0.01
-ATTENTION_LIMIT = 0.03
+NORM_LIMIT = 0.0005
+MLP_LIMIT = 0.001
+ATTENTION_LIMIT = 0.005
 
 
 def relative_error(ours: torch.Tensor, reference: torch.Tensor) -> float:
