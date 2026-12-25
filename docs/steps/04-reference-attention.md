@@ -180,13 +180,13 @@ Without an NVIDIA GPU or without the models, run `uv run pytest -m "not gpu and 
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| All tests | 84 passed | not measured |
-| Norm, 0.8B on cuda | 0.000000 | not measured |
-| MLP, 0.8B on cuda | 0.000000 | not measured |
-| Attention whole text, 0.8B on cuda | 0.000000 | not measured |
-| Attention token by token, 0.8B on cuda | 0.001137 | not measured |
+| All tests | 84 passed | 84 passed |
+| Norm, 0.8B on cuda | 0.000000 | 0.000000 |
+| MLP, 0.8B on cuda | 0.000000 | 0.000000 |
+| Attention whole text, 0.8B on cuda | 0.000000 | 0.000000 |
+| Attention token by token, 0.8B on cuda | 0.001137 | 0.001137 |
 
-The numbers come from part 3. Fill in the last column and commit this file.
+The numbers come from part 3. Official results recorded on 2026-12-24, on an RTX 5090 Laptop GPU. If you follow this guide on another machine, compare your results with these.
 
 ## What we learned
 
