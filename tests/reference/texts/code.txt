@@ -1,0 +1,30 @@
+#include <algorithm>
+#include <cstdint>
+#include <stdexcept>
+#include <vector>
+
+// A ring buffer with a fixed size. The oldest entry is overwritten when it is full.
+template <typename T>
+class RingBuffer {
+ public:
+  explicit RingBuffer(std::size_t capacity) : data_(capacity) {
+    if (capacity == 0) throw std::invalid_argument("capacity must be at least 1");
+  }
+
+  void push(const T& value) {
+    data_[(start_ + size_) % data_.size()] = value;
+    if (size_ < data_.size()) {
+      ++size_;
+    } else {
+      start_ = (start_ + 1) % data_.size();
+    }
+  }
+
+  const T& operator[](std::size_t i) const { return data_[(start_ + i) % data_.size()]; }
+  std::size_t size() const { return size_; }
+
+ private:
+  std::vector<T> data_;
+  std::size_t start_ = 0;
+  std::size_t size_ = 0;
+};
