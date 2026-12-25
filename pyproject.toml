@@ -7,6 +7,7 @@ license = "Apache-2.0"
 dependencies = [
     "jinja2>=3.1.6,<4", # older versions have known sandbox escapes
     "numpy>=2.5",
+    "nvidia-ml-py>=13,<14", # GPU clocks, power, temperature and energy
     "safetensors>=0.8,<0.9",
     "tokenizers>=0.23.1,<0.24", # transformers 5.27 does not accept newer versions
 ]
