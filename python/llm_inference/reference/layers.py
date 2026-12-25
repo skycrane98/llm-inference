@@ -13,18 +13,22 @@ import torch
 import torch.nn.functional as F
 
 from llm_inference.model.config import ModelConfig
+from llm_inference.quant.int4 import Int4Matrix
 
 # Returns one of a layer's tensors by its short name, for example "q_proj.weight".
-Weights = Callable[[str], torch.Tensor]
+# Matrices can also be INT4.
+Weights = Callable[[str], torch.Tensor | Int4Matrix]
 
 
 class Linear:
     """Multiplies by a weight matrix. The model has no bias terms in its projections."""
 
-    def __init__(self, weight: torch.Tensor) -> None:
+    def __init__(self, weight: torch.Tensor | Int4Matrix) -> None:
         self.weight = weight  # [outputs, inputs]
 
     def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        if isinstance(self.weight, Int4Matrix):
+            return self.weight.multiply(x)
         return F.linear(x, self.weight)
 
 
@@ -141,6 +145,7 @@ class GatedAttention:
         queries = apply_rope(self.q_norm(queries).transpose(0, 1), cos, sin)
         keys = apply_rope(self.k_norm(keys).transpose(0, 1), cos, sin)
         keys, values = cache.append(keys, values.transpose(0, 1))
+        keys, values = keys.to(x.dtype), values.to(x.dtype)  # the cache can be less precise
 
         # Several query heads share one key/value head.
         sharing = c.num_heads // c.num_kv_heads

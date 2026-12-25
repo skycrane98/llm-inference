@@ -20,6 +20,8 @@ from llm_inference.api import EngineStats, SamplingParams, Snapshot, StopReason
 from llm_inference.model.config import FULL_ATTENTION, ModelConfig, load_config
 from llm_inference.model.tokenizer import ChatTokenizer
 from llm_inference.model.weights import EMBEDDING, OUTPUT_LAYER, Checkpoint
+from llm_inference.quant.checkpoint import open_checkpoint
+from llm_inference.quant.int4 import Int4Matrix
 from llm_inference.reference.deltanet import DeltaNetState, GatedDeltaNet
 from llm_inference.reference.layers import (
     MLP,
@@ -82,8 +84,11 @@ class Model:
 
     def new_state(self, max_context: int) -> list[LayerState]:
         dtype = self.embedding.dtype
+        # INT4 models calculate in FP32. Only the KV cache is FP16, because it grows with every
+        # token. That changes the final scores of the 0.8B by 0.0001.
+        kv_dtype = torch.float16 if isinstance(self.embedding, Int4Matrix) else dtype
         return [
-            KVCache(self.config, max_context, dtype, self.device)
+            KVCache(self.config, max_context, kv_dtype, self.device)
             if layer_type == FULL_ATTENTION
             else DeltaNetState(self.config, dtype, self.device)
             for layer_type in self.config.layer_types
@@ -175,7 +180,7 @@ class ReferenceEngine:
         self._state: list[LayerState] = []
         self._logits = None
         config = load_config(model_dir)
-        model = Model(Checkpoint(model_dir, config), self._device)
+        model = Model(open_checkpoint(model_dir, config), self._device)
         self._state = model.new_state(max_context)
         self._stop_tokens = ChatTokenizer(model_dir).stop_tokens
         self._model_dir = model_dir
