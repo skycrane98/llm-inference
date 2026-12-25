@@ -1,6 +1,6 @@
 # Step 05: Gated DeltaNet and the full PyTorch model
 
-**Task:** 05 · **PR:** PR_LINK · **Previous step:** [04, loader and attention layers](04-reference-attention.md)
+**Task:** 05 · **PR:** [#5](https://github.com/skycrane98/llm-inference/pull/5) · **Previous step:** [04, loader and attention layers](04-reference-attention.md)
 
 ## In short
 
