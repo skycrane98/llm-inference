@@ -4,6 +4,7 @@
 #include <memory>
 #include <stdexcept>
 
+#include "bindings/runtime.h"
 #include "kernels/bandwidth/bandwidth.h"
 #include "kernels/example/add.h"
 
@@ -53,6 +54,7 @@ double bandwidth_seconds(std::size_t bytes, int passes) {
 
 NB_MODULE(_native, m) {
     m.doc() = "Compiled CUDA code of llm_inference";
+    bind_runtime(m);
     // noconvert: reject other types such as float64 instead of silently copying them.
     m.def("add", &add, nb::arg("a").noconvert(), nb::arg("b").noconvert(),
           "Add two float32 arrays on the GPU. Example kernel that proves the build works.");

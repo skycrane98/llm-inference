@@ -22,14 +22,19 @@ execute_process(
   COMMAND_ERROR_IS_FATAL ANY)
 find_package(nanobind CONFIG REQUIRED)
 
-# Kernels are a separate library, so they stay free of Python code.
-add_library(kernels STATIC
-  cpp/kernels/bandwidth/bandwidth.cu
-  cpp/kernels/example/add.cu)
-target_include_directories(kernels PUBLIC cpp)
+# The engine is a separate library, so it stays free of Python code. New files are found on the next
+# build (CONFIGURE_DEPENDS), so that work on different kernels never edits the same list.
+file(GLOB engine_sources CONFIGURE_DEPENDS
+  cpp/runtime/*.cpp
+  cpp/runtime/*.cu
+  cpp/kernels/*/*.cu)
+find_package(CUDAToolkit REQUIRED)  # the CUDA headers for files compiled as ordinary C++
+add_library(engine STATIC ${engine_sources})
+target_include_directories(engine PUBLIC cpp)
+target_link_libraries(engine PUBLIC CUDA::cudart_static)
 
-nanobind_add_module(_native cpp/bindings/module.cpp)
-target_link_libraries(_native PRIVATE kernels)
+nanobind_add_module(_native cpp/bindings/module.cpp cpp/bindings/runtime.cpp)
+target_link_libraries(_native PRIVATE engine)
 
 # Put the module inside the Python package. The package is installed in editable mode, so
 # "import llm_inference._native" works right after a build, with no install step.
