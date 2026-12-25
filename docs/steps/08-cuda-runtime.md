@@ -136,13 +136,13 @@ uv run python tools/gpu_lock.py acquire --task 08
 uv run pytest tests/runtime
 ```
 
-Expected: `27 passed`, in about 5 seconds. Then run all tests:
+Expected: `28 passed`, in about 5 seconds. Then run all tests:
 
 ```powershell
 uv run pytest
 ```
 
-Expected: `211 passed`, in 1 to 2 minutes.
+Expected: `212 passed`, in 1 to 2 minutes.
 
 ### 2. Read the memory budget
 
@@ -195,18 +195,19 @@ uv run python tools/gpu_lock.py release --task 08
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| Runtime tests | 27 passed | not measured |
-| All tests | 211 passed | not measured |
+| Runtime tests | 28 passed | not measured |
+| All tests | 212 passed | not measured |
 | Free GPU memory | 23,151 MiB | not measured |
 | Longest context, 27B at INT4 | 147,047 tokens | not measured |
 
-The numbers come from parts 1 and 2. This step has no speed result, so there is no file for `results/`. In the trial, all tests were run in three parts, not with one command.
+The numbers come from parts 1 and 2. This step has no speed result, so there is no file for `results/`.
 
 ## What we learned
 
 - **A full GPU does not fail on Windows, it gets slow.** The only protection is to calculate first.
 - **Measure before adding a safety margin.** Ours would have cost 8,192 tokens of context for nothing.
 - **The memory allows a long context, but speed is another question.** Every token reads the whole used part of the KV cache, so a full cache of 147,047 tokens means about 9.6 GB more to read per token, on top of 14.4 GB of weights.
+- **Tests that pass separately can fail together.** The first version of one test assumed that the GPU was almost empty. In a run of all tests, PyTorch still kept 13,556 MiB reserved from earlier tests, although it no longer used them, and the test failed. The memory check itself was right: the 27B did not fit at that moment. The test now uses a fixed memory size.
 - **INT4 is still tested with random data.** The upload and the layout work, but real INT4 weights come with a later step.
 
 ## Check your understanding

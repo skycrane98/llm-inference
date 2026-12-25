@@ -173,16 +173,25 @@ def test_too_much_context_fails_early_and_shows_the_budget(runtime, native):
     assert "KV cache" in message
     assert native.free_gpu_memory() == free  # nothing was allocated
 
-    # The context that the message recommends must fit, and one more token must not.
-    longest = int(re.search(r"memory allows: (\d+) tokens", message).group(1))
-    shape, specs = (
-        runtime.model_shape(config),
-        runtime.weight_specs(config, native.WeightFormat.INT4),
-    )
-    native.require_fit(native.plan_memory(shape, specs, longest, runtime.SCRATCH_BYTES), free)
+
+def test_recommended_context_is_the_longest_that_fits(runtime, native):
+    config = parse_config(QWEN_27B)
+    # A fixed size, not the real free memory: PyTorch keeps memory from earlier tests reserved, and
+    # then the 27B may not fit at all.
+    free = 23 << 30
+
+    def plan(max_context: int):
+        specs = runtime.weight_specs(config, native.WeightFormat.INT4)
+        return native.plan_memory(
+            runtime.model_shape(config), specs, max_context, runtime.SCRATCH_BYTES
+        )
+
+    table = native.describe_plan(plan(1_000_000), free)
+    longest = int(re.search(r"memory allows: (\d+) tokens", table).group(1))
+    assert longest > 100_000
+    native.require_fit(plan(longest), free)
     with pytest.raises(RuntimeError, match="do not fit"):
-        plan = native.plan_memory(shape, specs, longest + 1, runtime.SCRATCH_BYTES)
-        native.require_fit(plan, free)
+        native.require_fit(plan(longest + 1), free)
 
 
 def test_loading_and_unloading_does_not_leak(runtime, native):
