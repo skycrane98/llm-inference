@@ -6,6 +6,9 @@
 !/README.md
 !/docs/steps/*.md
 
+# Editor settings: they depend on where tools are installed on each machine
+.vscode/
+
 # Python
 .venv/
 __pycache__/
