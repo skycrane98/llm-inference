@@ -1,6 +1,6 @@
 # Step 06: INT4 weights and the 27B
 
-**Task:** 06 · **PR:** to be added · **Previous step:** [08, CUDA runtime](08-cuda-runtime.md) (step 07 comes later)
+**Task:** 06 · **PR:** [#10](https://github.com/skycrane98/llm-inference/pull/10) · **Previous step:** [08, CUDA runtime](08-cuda-runtime.md) (step 07 comes later)
 
 ## In short
 
