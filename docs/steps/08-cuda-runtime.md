@@ -195,12 +195,12 @@ uv run python tools/gpu_lock.py release --task 08
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| Runtime tests | 28 passed | not measured |
-| All tests | 212 passed | not measured |
-| Free GPU memory | 23,151 MiB | not measured |
-| Longest context, 27B at INT4 | 147,047 tokens | not measured |
+| Runtime tests | 28 passed | all passed |
+| All tests | 212 passed | all passed |
+| Free GPU memory | 23,151 MiB | 23,151 MiB |
+| Longest context, 27B at INT4 | 147,047 tokens | 147,047 tokens |
 
-The numbers come from parts 1 and 2. This step has no speed result, so there is no file for `results/`.
+The numbers come from parts 1 and 2. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. This step has no speed result, so there is no file for `results/`.
 
 ## What we learned
 
