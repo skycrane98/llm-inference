@@ -1,6 +1,6 @@
 # Step 02: Benchmark harness and memory bandwidth
 
-**Task:** 02 · **PR:** link follows · **Previous step:** [01, project skeleton](01-scaffold.md)
+**Task:** 02 · **PR:** [#6](https://github.com/skycrane98/llm-inference/pull/6) · **Previous step:** [01, project skeleton](01-scaffold.md)
 
 This step was built after [step 05](05-reference-deltanet.md), so the PyTorch model already exists.
 
