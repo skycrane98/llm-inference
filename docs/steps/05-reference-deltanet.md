@@ -230,13 +230,13 @@ uv run python tools/gpu_lock.py release --task 05
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| All tests | 132 passed | not measured |
-| DeltaNet output, whole text, 0.8B on cuda | 0.000258 | not measured |
-| DeltaNet output, token by token, 0.8B on cuda | 0.003439 | not measured |
-| DeltaNet memory, token by token, 0.8B on cuda | 0.001729 | not measured |
-| Final scores of "all", 0.8B on cuda | 0.012030 | not measured |
+| All tests | 132 passed | all passed |
+| DeltaNet output, whole text, 0.8B on cuda | 0.000258 | 0.000258 |
+| DeltaNet output, token by token, 0.8B on cuda | 0.003439 | 0.003439 |
+| DeltaNet memory, token by token, 0.8B on cuda | 0.001729 | 0.001729 |
+| Final scores of "all", 0.8B on cuda | 0.012030 | 0.012030 |
 
-The numbers come from part 2.
+The numbers come from part 2. Official results recorded on 2026-12-24, on an RTX 5090 Laptop GPU. If you follow this guide on another machine, compare your results with these.
 
 ## What we learned
 
