@@ -19,4 +19,12 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --locked --no-group gpu --group cpu # the small PyTorch without CUDA
       - run: uv run --no-sync python tools/check.py
+      # The machines have different CPUs. If a test fails only sometimes, this may explain it.
+      - run: (Get-CimInstance Win32_Processor).Name
       - run: uv run --no-sync pytest -m "not gpu and not model"
+        env:
+          # Some of GitHub's machines (Xeon 8573C) announce Intel's AMX instructions but cannot run
+          # them. PyTorch then crashes in BF16 products with "illegal instruction", 0xc000001d. With
+          # this limit it uses AVX-512 there. Remove it when GitHub has fixed its machines:
+          # https://github.com/actions/runner-images/issues/14483
+          ONEDNN_MAX_CPU_ISA: AVX512_CORE_FP16
