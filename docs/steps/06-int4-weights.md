@@ -254,15 +254,15 @@ uv run python tools/gpu_lock.py release --task 06
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| All tests | 231 passed | not measured |
-| 27B, attention | 0.0003784 | not measured |
-| 27B, DeltaNet | 0.0000018 | not measured |
-| 27B, DeltaNet memory | 0.0000060 | not measured |
-| 27B, final scores | 0.0003631 | not measured |
-| 27B against llama.cpp, same top token | 99.4% | not measured |
-| 27B writes a sensible answer | yes | not measured |
+| All tests | 231 passed | 231 passed |
+| 27B, attention | 0.0003784 | 0.0003784 |
+| 27B, DeltaNet | 0.0000018 | 0.0000018 |
+| 27B, DeltaNet memory | 0.0000060 | 0.0000060 |
+| 27B, final scores | 0.0003631 | 0.0003631 |
+| 27B against llama.cpp, same top token | 99.4% | 99.4% |
+| 27B writes a sensible answer | yes | yes |
 
-The numbers come from parts 2 to 4, on an RTX 5090 Laptop GPU.
+The numbers come from parts 2 to 4. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. One more test was added after both runs, so part 3 now expects 232. If you follow this guide on another machine, compare your results with these.
 
 ## What we learned
 
