@@ -97,8 +97,10 @@ class Checkpoint:
         if name == OUTPUT_LAYER and self.config.tie_embeddings:
             name = EMBEDDING
         path, full_name = self._locations[name]
-        with safe_open(path, framework="pt", device=str(device)) as file:
-            return file.get_tensor(full_name)
+        with safe_open(path, framework="pt") as file:
+            # Always copy. The tensor from get_tensor points into the file, and Windows reserves
+            # memory for the whole file as long as it exists. Keeping many would use up all memory.
+            return file.get_tensor(full_name).to(device, copy=True)
 
     def _check(self) -> None:
         expected = expected_shapes(self.config)

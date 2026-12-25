@@ -67,6 +67,18 @@ def test_reads_tensors_from_several_files(tmp_path):
     assert torch.equal(checkpoint.tensor("lm_head.weight"), tensors["lm_head.weight"])
 
 
+def test_a_tensor_does_not_point_into_its_file(tmp_path):
+    # Such a tensor would reserve memory for the whole file, and loading a whole model would crash.
+    # Windows refuses to shorten a file that is still in use, so emptying the files detects it.
+    tensors = make_tensors(TINY)
+    checkpoint = Checkpoint(write(tmp_path, tensors), TINY)
+    tensor = checkpoint.tensor("embed_tokens.weight")
+    for path in tmp_path.glob("*.safetensors"):
+        with path.open("r+b") as file:
+            file.truncate(0)
+    assert torch.equal(tensor, tensors["model.language_model.embed_tokens.weight"])
+
+
 def test_vision_and_mtp_tensors_are_skipped(tmp_path):
     checkpoint = Checkpoint(write(tmp_path, make_tensors(TINY)), TINY)
     assert set(checkpoint.names()) == set(expected_shapes(TINY))
