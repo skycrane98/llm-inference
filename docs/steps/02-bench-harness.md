@@ -176,7 +176,7 @@ copy: median 768.9 GB/s (85.8%), 768.8 to 769.9 in 5 runs
 Result written: ...\results\02-bandwidth-20261224-203143.json
 ```
 
-The memory clock should be 14001 MHz. Commit the new file in `results/`: every later result refers to it.
+The memory clock should be 14001 MHz, or 14101 MHz in the laptop's Turbo mode ([why this matters](#the-memory-clock-in-turbo-mode)). Commit the new file in `results/`: every later result refers to it.
 
 To repeat the comparison with PyTorch, in about 30 seconds:
 
@@ -221,13 +221,24 @@ uv run python tools/gpu_lock.py release --task 02
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| Read, median | 857.6 GB/s (95.7%) | not measured |
-| Read, range | 851.4 to 860.0 GB/s | not measured |
-| Copy, median | 768.9 GB/s (85.8%) | not measured |
-| Copy, range | 768.8 to 769.9 GB/s | not measured |
-| Power mode | not recorded | not measured |
+| Read, median | 857.6 GB/s (95.7%) | 869.8 GB/s (97.1%) |
+| Read, range | 851.4 to 860.0 GB/s | 869.7 to 870.1 GB/s |
+| Copy, median | 768.9 GB/s (85.8%) | 775.6 GB/s (86.6%) |
+| Copy, range | 768.8 to 769.9 GB/s | 775.1 to 776.5 GB/s |
+| Power mode | not recorded | Turbo |
 
-The numbers come from part 3, and the file to commit is the one it writes to `results/`.
+The numbers come from part 3, and the file to commit is the one it writes to `results/`. All later official measurements use Turbo too, so that they can be compared.
+
+### The memory clock in Turbo mode
+
+In the official run, the memory ran at 14101 MHz, 100 MHz faster than in the trial. The harness does not know this. It calculates the theoretical bandwidth from the maximum clock that the driver reports, and the driver still reports 14001 MHz in Turbo mode. The percentages in the table are therefore slightly too high:
+
+| Theoretical bandwidth | Read | Copy |
+|---|---|---|
+| 896 GB/s, at 14001 MHz (used by the harness) | 97.1% | 86.6% |
+| 902 GB/s, at 14101 MHz (the real clock) | 96.4% | 85.9% |
+
+The measured speeds in GB/s are not affected. Our headline numbers compare with the measured speed, so they are not affected either.
 
 ## What we learned
 
