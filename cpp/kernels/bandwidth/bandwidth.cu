@@ -1,7 +1,6 @@
 #include <cuda_runtime.h>
 
 #include <chrono>
-#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -43,7 +42,7 @@ __device__ std::size_t element(std::size_t step) {
     return (blockIdx.x * kLoadsPerThread + step) * kThreads + threadIdx.x;
 }
 
-// Every word holds its own position, so a skipped or repeated part changes the checksum.
+// Every word holds its own position, so the correct sum is known in advance.
 __global__ void fill_kernel(uint4* data) {
     for (std::size_t step = 0; step < kLoadsPerThread; ++step) {
         const std::size_t i = element(step);
@@ -53,12 +52,15 @@ __global__ void fill_kernel(uint4* data) {
 }
 
 // The compiler removes loads whose result is never used. Adding everything up and storing the sum
-// keeps them. The sums are 4 bytes for every 4 KiB read, too few to affect the result.
-__global__ void read_kernel(const uint4* data, unsigned* sums) {
-    unsigned sum = 0;
+// keeps them. The sums are 8 bytes for every 4 KiB read, too few to affect the result.
+//
+// The sum needs 64 bits. In 32 bits, every piece of 1 MiB adds the same amount, because the
+// differences are multiples of 2^32. Reading one piece again and again would then look correct.
+__global__ void read_kernel(const uint4* data, std::uint64_t* sums) {
+    std::uint64_t sum = 0;
     for (std::size_t step = 0; step < kLoadsPerThread; ++step) {
         const uint4 value = data[element(step)];
-        sum += value.x + value.y + value.z + value.w;
+        sum += std::uint64_t{value.x} + value.y + value.z + value.w;
     }
     sums[blockIdx.x * kThreads + threadIdx.x] = sum;
 }
@@ -77,11 +79,11 @@ int block_count(std::size_t bytes, int passes) {
     if (passes < 1) {
         throw std::invalid_argument("bandwidth: passes must be at least 1");
     }
-    const std::size_t blocks = bytes / kBandwidthPiece;
-    if (blocks > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw std::invalid_argument("bandwidth: buffer is too large for one kernel launch");
+    // Above this size, the position of a word no longer fits into the word.
+    if (bytes > std::size_t{16} << 30) {
+        throw std::invalid_argument("bandwidth: bytes must be at most 16 GiB");
     }
-    return static_cast<int>(blocks);
+    return static_cast<int>(bytes / kBandwidthPiece);
 }
 
 // Calls `launch` once per pass and returns the seconds until the GPU has finished all of them.
@@ -97,11 +99,12 @@ double time_passes(int passes, Launch launch) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-std::uint32_t add_up(const GpuArray<unsigned>& sums, std::size_t count) {
-    std::vector<std::uint32_t> values(count);
-    check(cudaMemcpy(values.data(), sums.get(), count * sizeof(unsigned), cudaMemcpyDeviceToHost),
+std::uint64_t add_up(const GpuArray<std::uint64_t>& sums, std::size_t count) {
+    std::vector<std::uint64_t> values(count);
+    check(cudaMemcpy(values.data(), sums.get(), count * sizeof(std::uint64_t),
+                     cudaMemcpyDeviceToHost),
           "copy sums to the CPU");
-    return std::accumulate(values.begin(), values.end(), std::uint32_t{0});
+    return std::accumulate(values.begin(), values.end(), std::uint64_t{0});
 }
 
 }  // namespace
@@ -109,7 +112,7 @@ std::uint32_t add_up(const GpuArray<unsigned>& sums, std::size_t count) {
 BandwidthRun measure_read(std::size_t bytes, int passes) {
     const int blocks = block_count(bytes, passes);
     GpuArray<uint4> data(bytes / sizeof(uint4));
-    GpuArray<unsigned> sums(blocks * kThreads);
+    GpuArray<std::uint64_t> sums(blocks * kThreads);
 
     fill_kernel<<<blocks, kThreads>>>(data.get());
     const double seconds =
@@ -121,7 +124,7 @@ BandwidthRun measure_copy(std::size_t bytes, int passes) {
     const int blocks = block_count(bytes, passes);
     GpuArray<uint4> from(bytes / sizeof(uint4));
     GpuArray<uint4> to(bytes / sizeof(uint4));
-    GpuArray<unsigned> sums(blocks * kThreads);
+    GpuArray<std::uint64_t> sums(blocks * kThreads);
 
     fill_kernel<<<blocks, kThreads>>>(from.get());
     // New GPU memory can still hold the result of an earlier run, which would look correct.
@@ -134,12 +137,10 @@ BandwidthRun measure_copy(std::size_t bytes, int passes) {
     return {seconds, add_up(sums, blocks * kThreads)};
 }
 
-std::uint32_t expected_checksum(std::size_t bytes) {
-    // 0 + 1 + ... + (n - 1) = n * (n - 1) / 2. Halving the even factor first keeps it exact, and
-    // unsigned numbers wrap around at 2^32 just like the additions on the GPU.
+std::uint64_t expected_checksum(std::size_t bytes) {
+    // 0 + 1 + ... + (n - 1) = n * (n - 1) / 2. At 16 GiB, n is 2^32, so 64 bits are enough.
     const std::uint64_t n = bytes / sizeof(std::uint32_t);
-    const std::uint64_t sum = n % 2 == 0 ? (n / 2) * (n - 1) : n * ((n - 1) / 2);
-    return static_cast<std::uint32_t>(sum);
+    return n * (n - 1) / 2;
 }
 
 }  // namespace llm

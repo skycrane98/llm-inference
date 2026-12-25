@@ -21,7 +21,7 @@ def test_kernel_reads_all_data(name, mebibytes):
 
 
 @pytest.mark.parametrize("name", ["read_seconds", "copy_seconds"])
-@pytest.mark.parametrize(("size", "passes"), [(0, 1), (MIB + 16, 1), (MIB, 0)])
+@pytest.mark.parametrize(("size", "passes"), [(0, 1), (MIB + 16, 1), (MIB, 0), (2**34 + MIB, 1)])
 def test_bad_sizes_are_rejected(name, size, passes):
     from llm_inference import _native
 

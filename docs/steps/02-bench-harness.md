@@ -51,7 +51,7 @@ During the runs, a second thread reads the GPU's clocks, temperature and power e
 
 ## Code walkthrough
 
-**1. [`bandwidth.cu`](../../cpp/kernels/bandwidth/bandwidth.cu): the kernels.** Each block of 256 threads handles 1 MiB. `element` decides which 16 bytes a thread takes in each step: in one step, all threads of a block together cover 4 KiB without gaps. `fill_kernel` writes each word's own position into it, which is why the correct sum is known in advance. `time_passes` waits for the GPU before it starts and before it stops the clock. Without this it would only measure how fast the CPU can start kernels.
+**1. [`bandwidth.cu`](../../cpp/kernels/bandwidth/bandwidth.cu): the kernels.** Each block of 256 threads handles 1 MiB. `element` decides which 16 bytes a thread takes in each step: in one step, all threads of a block together cover 4 KiB without gaps. `fill_kernel` writes each word's own position into it, which is why the correct sum is known in advance. The sum has 64 bits, for a reason explained [below](#is-our-test-itself-right). `time_passes` waits for the GPU before it starts and before it stops the clock. Without this it would only measure how fast the CPU can start kernels.
 
 **2. [`module.cpp`](../../cpp/bindings/module.cpp): the connection to Python.** `bandwidth_seconds` returns only the time, and raises an error if the sum is wrong. It releases Python's global lock while the GPU works, so that the sensor thread can run.
 
@@ -113,6 +113,19 @@ PyTorch can do the same work with its own code. The script [`compare_with_pytorc
 
 Two independent programs agree, so the numbers describe the memory and not a mistake in our kernel.
 
+The checksum has to be tested too: does it notice a broken kernel? We put two mistakes into `element` on purpose and ran the read and copy tests:
+
+| Mistake | Sum with 32 bits | Sum with 64 bits |
+|---|---|---|
+| Every block reads the first 1 MiB | not noticed at any size | noticed from 3 MiB on |
+| Every thread repeats its first step | not noticed at 256 MiB and 4 GiB (calculated, not run) | noticed at every size |
+
+(With 1 MiB there is only one block, so the first mistake changes nothing.)
+
+Our first version used 32 bits. A 32-bit sum only keeps the remainder after dividing by 2^32, and the sums of two 1 MiB pieces differ by a multiple of 2^32. All pieces therefore looked the same. A kernel that reads one piece again and again would have measured the cache and passed the check. With 64 bits nothing is cut off.
+
+The larger sum costs almost nothing. In 12 alternating runs each, the median was 844.3 GB/s with 32 bits and 841.8 GB/s with 64 bits (0.3% less), and the ranges overlap. The other trial numbers on this page were measured with the 32-bit version.
+
 ## Run it yourself
 
 You need the finished setup from [step 01](01-scaffold.md). Before you start:
@@ -134,7 +147,7 @@ uv run python tools/gpu_lock.py acquire --task 02
 uv run pytest tests/bench
 ```
 
-Expected: `49 passed`, in a few seconds.
+Expected: `51 passed`, in a few seconds.
 
 ### 2. See the cache
 
