@@ -4,6 +4,7 @@
 #include <memory>
 #include <stdexcept>
 
+#include "kernels/bandwidth/bandwidth.h"
 #include "kernels/example/add.h"
 
 namespace nb = nanobind;
@@ -35,6 +36,19 @@ OutputArray add(const InputArray& a, const InputArray& b) {
     return OutputArray(data, {n}, owner);
 }
 
+// Runs one bandwidth test and returns the seconds it took. Wrong data means that the kernel did not
+// read what we think it read, so its time would be worthless.
+template <llm::BandwidthRun (*Measure)(std::size_t, int)>
+double bandwidth_seconds(std::size_t bytes, int passes) {
+    // Other Python threads can run while the GPU works: one of them records clocks and power.
+    nb::gil_scoped_release release;
+    const llm::BandwidthRun run = Measure(bytes, passes);
+    if (run.checksum != llm::expected_checksum(bytes)) {
+        throw std::runtime_error("bandwidth: the data that arrived is wrong");
+    }
+    return run.seconds;
+}
+
 }  // namespace
 
 NB_MODULE(_native, m) {
@@ -42,4 +56,8 @@ NB_MODULE(_native, m) {
     // noconvert: reject other types such as float64 instead of silently copying them.
     m.def("add", &add, nb::arg("a").noconvert(), nb::arg("b").noconvert(),
           "Add two float32 arrays on the GPU. Example kernel that proves the build works.");
+    m.def("read_seconds", &bandwidth_seconds<llm::measure_read>, nb::arg("bytes"),
+          nb::arg("passes"), "Seconds to read a GPU buffer of this many bytes, several times.");
+    m.def("copy_seconds", &bandwidth_seconds<llm::measure_copy>, nb::arg("bytes"),
+          nb::arg("passes"), "Seconds to copy a GPU buffer of this many bytes, several times.");
 }

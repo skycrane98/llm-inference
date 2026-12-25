@@ -23,7 +23,9 @@ execute_process(
 find_package(nanobind CONFIG REQUIRED)
 
 # Kernels are a separate library, so they stay free of Python code.
-add_library(kernels STATIC cpp/kernels/example/add.cu)
+add_library(kernels STATIC
+  cpp/kernels/bandwidth/bandwidth.cu
+  cpp/kernels/example/add.cu)
 target_include_directories(kernels PUBLIC cpp)
 
 nanobind_add_module(_native cpp/bindings/module.cpp)

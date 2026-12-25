@@ -1,0 +1,63 @@
+from collections import OrderedDict
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Station:
+    name: str
+    height_m: float
+    readings: tuple[float, ...]
+
+
+class RecentCache:
+    """Keeps the most recently used entries and forgets the oldest one when it is full."""
+
+    def __init__(self, capacity: int) -> None:
+        if capacity < 1:
+            raise ValueError("capacity must be at least 1")
+        self._capacity = capacity
+        self._entries: OrderedDict[str, float] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, key: str) -> float | None:
+        if key not in self._entries:
+            self.misses += 1
+            return None
+        self.hits += 1
+        self._entries.move_to_end(key)
+        return self._entries[key]
+
+    def put(self, key: str, value: float) -> None:
+        self._entries[key] = value
+        self._entries.move_to_end(key)
+        if len(self._entries) > self._capacity:
+            self._entries.popitem(last=False)
+
+
+def average_at_sea_level(station: Station, cache: RecentCache) -> float:
+    """Air is about 6.5 degrees colder for every 1,000 meters of height."""
+    cached = cache.get(station.name)
+    if cached is not None:
+        return cached
+    if not station.readings:
+        raise ValueError(f"{station.name} has no readings")
+    average = sum(station.readings) / len(station.readings)
+    corrected = average + 6.5 * station.height_m / 1000
+    cache.put(station.name, corrected)
+    return corrected
+
+
+def warmest(stations: list[Station], cache: RecentCache) -> Station:
+    return max(stations, key=lambda station: average_at_sea_level(station, cache))
+
+
+if __name__ == "__main__":
+    stations = [
+        Station("harbor", 4.0, (11.5, 12.0, 12.5)),
+        Station("ridge", 1240.0, (3.0, 4.5, 6.0)),
+        Station("valley", 310.0, (9.0, 10.5, 11.0)),
+    ]
+    cache = RecentCache(capacity=2)
+    best = warmest(stations, cache)
+    print(f"{best.name}: {average_at_sea_level(best, cache):.1f} degrees at sea level")
