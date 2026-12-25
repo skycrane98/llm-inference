@@ -1,0 +1,13 @@
+{"station": "K-17", "unit": "celsius", "readings": [
+  {"time": "2026-03-01T06:00:00Z", "value": -2.4, "ok": true},
+  {"time": "2026-03-01T12:00:00Z", "value": 5.1, "ok": true},
+  {"time": "2026-03-01T18:00:00Z", "value": null, "ok": false}
+]}
+
+| Day | Low | High | Rain (mm) | Note |
+|-----|----:|-----:|----------:|------|
+| Mon | -2.4 | 5.1 | 0.0 | sensor lost at 18:00 |
+| Tue | 0.3 | 7.8 | 12.5 | |
+| Wed | 1.9 | 9.0 | 3.2 | sensor replaced |
+
+SELECT day, AVG(value) AS mean FROM readings WHERE ok = TRUE GROUP BY day ORDER BY mean DESC LIMIT 3;
