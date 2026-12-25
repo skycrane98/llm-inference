@@ -196,6 +196,17 @@ def test_conversion_does_not_overwrite(small_files, tmp_path):
         convert(gguf, original, original)
 
 
+def test_a_file_that_does_not_fit_is_not_converted(small_files, tmp_path, monkeypatch):
+    gguf, original = small_files
+    names = gguf_names()
+    del names["blk.1.ffn_up.weight"]
+    monkeypatch.setitem(globals(), "gguf_names", lambda: names)
+    write_gguf(gguf)
+    with pytest.raises(ValueError, match=r"layers\.1\.mlp\.up_proj\.weight: None"):
+        convert(gguf, original, tmp_path / "converted")
+    assert not (tmp_path / "converted").exists()
+
+
 def test_layer_for_speculative_decoding_is_skipped():
     assert our_name("blk.4.attn_norm.weight", parse_config(SMALL)) is None
 
@@ -219,6 +230,8 @@ def test_a_missing_tensor_is_an_error(small_files, tmp_path):
     params=[pytest.param(name, marks=[pytest.mark.model, pytest.mark.gpu]) for name in MODELS],
 )
 def pair(request, models_dir):
+    if missing := [part for part in MODELS[request.param] if not (models_dir / part).exists()]:
+        pytest.skip(f"{missing} not found, see docs/steps/06-int4-weights.md")
     checkpoint, reference = open_pair(models_dir, request.param, "cuda")
     folder = models_dir / MODELS[request.param][0]
     yield request.param, checkpoint, reference, read_texts(ChatTokenizer(folder))

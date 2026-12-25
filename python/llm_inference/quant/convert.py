@@ -25,9 +25,9 @@ import torch
 from safetensors.torch import save_file
 
 from llm_inference.model.config import ModelConfig, load_config
-from llm_inference.model.weights import EMBEDDING, OUTPUT_LAYER
+from llm_inference.model.weights import EMBEDDING, OUTPUT_LAYER, expected_shapes
 from llm_inference.quant.checkpoint import FORMAT, INDEX_FILE
-from llm_inference.quant.gguf import FP32, GgufTensor, read_gguf
+from llm_inference.quant.gguf import FP32, Q4_0, GgufTensor, read_gguf
 from llm_inference.quant.int4 import GROUP
 
 _NAMES = {
@@ -137,9 +137,28 @@ def convert_tensor(name: str, tensor: GgufTensor, config: ModelConfig) -> dict[s
     return {n: (t.flatten(1) if n.endswith(".codes") else t) for n, t in parts.items()}
 
 
+def check_tensors(tensors: dict[str, GgufTensor], config: ModelConfig) -> None:
+    """Compare names, shapes and types with what the model needs. `tensors` has our names."""
+    # The file leaves out the convolution's dimension of size 1.
+    expected = {
+        name: (tuple(size for size in shape if size != 1), Q4_0 if len(shape) == 2 else FP32)
+        for name, shape in expected_shapes(config).items()
+    }
+    found = {name: (tensor.shape, tensor.type) for name, tensor in tensors.items()}
+    wrong = [n for n in expected.keys() | found.keys() if expected.get(n) != found.get(n)]
+    if wrong:
+        details = [f"{n}: {found.get(n)}, expected {expected.get(n)}" for n in sorted(wrong)]
+        raise ValueError(f"the GGUF file does not fit config.json (shape, type): {details[:5]}")
+
+
 def convert(gguf: Path, original: Path, target: Path) -> None:
     config = load_config(original)
-    tensors = read_gguf(gguf)
+    tensors = {
+        name: tensor
+        for gguf_name, tensor in read_gguf(gguf).items()
+        if (name := our_name(gguf_name, config))
+    }
+    check_tensors(tensors, config)  # before writing anything: the 27B has 14 GB
     target.mkdir()  # an error if it exists, so that nothing is overwritten
     for file in _COPIED_FILES:
         if (original / file).exists():
@@ -147,10 +166,9 @@ def convert(gguf: Path, original: Path, target: Path) -> None:
 
     # One file per layer, so that only one layer at a time is in memory.
     files: dict[str, dict[str, GgufTensor]] = {}
-    for gguf_name, tensor in tensors.items():
-        if name := our_name(gguf_name, config):
-            part = "-".join(name.split(".")[:2]).removesuffix("-weight")  # for example layers-0
-            files.setdefault(f"{part}.safetensors", {})[name] = tensor
+    for name, tensor in tensors.items():
+        part = "-".join(name.split(".")[:2]).removesuffix("-weight")  # for example layers-0
+        files.setdefault(f"{part}.safetensors", {})[name] = tensor
     weight_map = {}
     for file, content in files.items():
         parts = {}

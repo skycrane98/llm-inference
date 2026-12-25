@@ -211,7 +211,7 @@ The model first writes down its thoughts, then `</think>`, and then the answer. 
 uv run pytest
 ```
 
-Expected: `231 passed`, in 2 to 3 minutes.
+Expected: `232 passed`, in 2 to 3 minutes.
 
 ```powershell
 uv run pytest tests/reference/test_int4_model.py -s

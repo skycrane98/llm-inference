@@ -136,13 +136,17 @@ def _engine(args: argparse.Namespace) -> None:
         prompt = build_prompt(args.prompt_set, args.prompt_tokens, lambda text: [1] * len(text))
     else:
         # Loading PyTorch takes seconds, so only the backend that needs it does so.
+        from llm_inference.model.config import load_config
         from llm_inference.model.tokenizer import ChatTokenizer
+        from llm_inference.quant.checkpoint import Int4Checkpoint, open_checkpoint
         from llm_inference.reference.model import ReferenceEngine
 
         if "ENGINE_MODELS_DIR" not in os.environ:
             sys.exit("Set ENGINE_MODELS_DIR to the folder with the downloaded models.")
-        engine, model, weight_format = ReferenceEngine(), args.model, "bf16"
+        engine, model = ReferenceEngine(), args.model
         model_dir = Path(os.environ["ENGINE_MODELS_DIR"]) / model
+        checkpoint = open_checkpoint(model_dir, load_config(model_dir))  # reads no weights yet
+        weight_format = "int4" if isinstance(checkpoint, Int4Checkpoint) else "bf16"
         prompt = build_prompt(args.prompt_set, args.prompt_tokens, ChatTokenizer(model_dir).encode)
 
     context = args.prompt_tokens + args.generate
