@@ -34,7 +34,7 @@ class FakeMonitor:
         return Conditions(reading, reading, reading, reading)
 
 
-ORIGIN = Origin(task="02", time="2026-12-24T20:00:00-08:00", git_commit="abc", git_dirty=False)
+ORIGIN = Origin(task="02", time="2026-12-24T20:00:00-08:00")
 
 MACHINE = Machine(
     gpu="Test GPU",

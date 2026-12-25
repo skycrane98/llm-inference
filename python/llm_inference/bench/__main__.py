@@ -15,19 +15,14 @@ from pathlib import Path
 from llm_inference.api import Engine, FakeEngine
 from llm_inference.bench import results
 from llm_inference.bench.chart import draw_speed_chart, newest_per_step
-from llm_inference.bench.machine import (
-    REPO,
-    GpuMonitor,
-    describe_machine,
-    describe_origin,
-    gpu_is_locked,
-)
+from llm_inference.bench.machine import REPO, GpuMonitor, describe_machine, gpu_is_locked
 from llm_inference.bench.prompts import build_prompt, prompt_sets
 from llm_inference.bench.results import (
     BandwidthResult,
     BandwidthTest,
     Conditions,
     EngineResult,
+    Origin,
     Workload,
 )
 from llm_inference.bench.runner import measure_bandwidth, measure_engine
@@ -96,7 +91,7 @@ def _bandwidth(args: argparse.Namespace) -> None:
     from llm_inference import _native  # not at the top: the other commands work without a build
 
     # Before the measurement, so that a problem such as battery power shows up at once.
-    origin, machine = describe_origin(args.task), describe_machine(args.power_mode)
+    origin, machine = Origin.now(args.task), describe_machine(args.power_mode)
     print(f"Memory of the {machine.gpu}: {machine.theoretical_gb_per_s:.0f} GB/s theoretical")
 
     def measure(name: str, passes: int, moves_per_byte: int) -> BandwidthTest:
@@ -134,7 +129,7 @@ def _sizes() -> None:
 
 
 def _engine(args: argparse.Namespace) -> None:
-    origin, machine = describe_origin(args.task), describe_machine(args.power_mode)
+    origin, machine = Origin.now(args.task), describe_machine(args.power_mode)
     engine: Engine
     if args.backend == "fake":
         engine, model_dir, model, weight_format = FakeEngine(), Path(), "none", "none"
@@ -225,8 +220,6 @@ def _save(result: results.Result, folder: Path, name: str) -> None:
     path = folder / f"{result.origin.task}-{name}-{time}.json"
     results.save(result, path)
     print(f"Result written: {path}")
-    if result.origin.git_dirty:
-        print("Note: some files have changes without a commit. Commit first for official results.")
 
 
 if __name__ == "__main__":

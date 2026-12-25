@@ -52,12 +52,14 @@ class Conditions:
 
 @dataclass(frozen=True)
 class Origin:
-    """Which code produced the result, and when."""
+    """Which step the result belongs to, and when it was measured."""
 
     task: str  # number of the step, for example "02"
     time: str  # ISO 8601 with time zone
-    git_commit: str
-    git_dirty: bool  # True: tracked files had changes that are not in that commit
+
+    @classmethod
+    def now(cls, task: str) -> "Origin":
+        return cls(task, datetime.now().astimezone().isoformat(timespec="seconds"))
 
 
 @dataclass(frozen=True)

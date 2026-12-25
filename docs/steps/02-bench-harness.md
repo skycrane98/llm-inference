@@ -55,7 +55,7 @@ During the runs, a second thread reads the GPU's clocks, temperature and power e
 
 **2. [`module.cpp`](../../cpp/bindings/module.cpp): the connection to Python.** `bandwidth_seconds` returns only the time, and raises an error if the sum is wrong. It releases Python's global lock while the GPU works, so that the sensor thread can run.
 
-**3. [`machine.py`](../../python/llm_inference/bench/machine.py): sensors and origin.** `GpuMonitor` is used in a `with` block around each measured run. Energy comes from a counter in the driver, read before and after the run. `describe_origin` stores the git commit, so that every number can be traced to its code.
+**3. [`machine.py`](../../python/llm_inference/bench/machine.py): the sensors and the computer.** `GpuMonitor` is used in a `with` block around each measured run. Energy comes from a counter in the driver, read before and after the run. `describe_machine` records the GPU, its driver, the power settings and the theoretical bandwidth.
 
 **4. [`results.py`](../../python/llm_inference/bench/results.py): the file format.** Each result is one JSON file. The classes describe its fields, and their `__post_init__` functions contain the rules. They run when a result is created **and** when it is read, so a file edited by hand is checked too. A file is rejected if
 
@@ -70,7 +70,7 @@ A library could check the types, but not the last three rules, and it would be o
 
 **6. [`prompts.py`](../../python/llm_inference/bench/prompts.py): the prompts.** The two texts in [`benchmarks/prompts`](../../benchmarks/prompts) were written for this project. They are repeated and cut to the exact length, for example 32,768 tokens.
 
-**7. [`chart.py`](../../python/llm_inference/bench/chart.py): the chart.** It writes an SVG file, which is text, so no plotting library is needed. It refuses to compare results with different models or lengths.
+**7. [`chart.py`](../../python/llm_inference/bench/chart.py): the chart.** It writes an SVG file, which is text, so no plotting library is needed. It shows the newest result of each step, engine version and weight format, and refuses to compare results with different models or lengths.
 
 **8. [`tests/bench`](../../tests/bench): the tests.** Most use a fake engine and fake sensors, so they also run without a GPU.
 
@@ -147,7 +147,7 @@ uv run python tools/gpu_lock.py acquire --task 02
 uv run pytest tests/bench
 ```
 
-Expected: `51 passed`, in a few seconds.
+Expected: `52 passed`, in a few seconds.
 
 ### 2. See the cache
 
@@ -215,7 +215,6 @@ uv run python tools/gpu_lock.py release --task 02
 | `Take the GPU first` | Run the `acquire` command from part 1 |
 | `plug the laptop in` | Connect the power supply. Results on battery are not accepted |
 | `has no attribute 'read_seconds'` | The build is older than this step: run `tools/build.py` again |
-| `some files have changes without a commit` | Fine for a trial. For an official result, commit first and repeat |
 | A median below about 800 GB/s for reading | Look for other programs on the GPU, and check the memory clock in the output |
 
 ## Record your results

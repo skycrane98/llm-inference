@@ -54,7 +54,7 @@ def set_value(*path_and_value):
         (set_value("kind", "other"), "kind must be one of"),
         (set_value("schema_version", 99), "schema_version is 99"),
         (set_value("machine", "driver", 610), "driver must be of type str"),
-        (set_value("origin", "git_dirty", 0), "git_dirty must be of type bool"),
+        (set_value("machine", "ac_power", 1), "ac_power must be of type bool"),
         (set_value("machine", "power_limit_w", True), "power_limit_w must be of type float"),
         (set_value("machine", "power_limit_w", float("nan")), "must be a finite number"),
         (set_value("machine", "ac_power", False), "plug the laptop in"),

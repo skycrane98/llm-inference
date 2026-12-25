@@ -34,11 +34,15 @@ STYLE = """
 
 
 def newest_per_step(results: Sequence[EngineResult]) -> list[EngineResult]:
-    """Keep the newest result of each step and engine version. `results` are oldest first."""
-    newest: dict[tuple[str, str, str | None], EngineResult] = {}
+    """Keep the newest result of each step, engine version and weight format.
+
+    `results` are oldest first.
+    """
+    newest: dict[tuple[str, str, str | None, str], EngineResult] = {}
     for result in results:
         work = result.workload
-        newest[(result.origin.task, work.backend, work.kernel_variant)] = result
+        key = (result.origin.task, work.backend, work.kernel_variant, work.weight_format)
+        newest[key] = result
     return sorted(newest.values(), key=lambda result: result.origin.task)
 
 

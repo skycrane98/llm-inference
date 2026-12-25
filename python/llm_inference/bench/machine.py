@@ -1,14 +1,13 @@
-"""Reads the GPU's sensors, and describes the computer and the code that a result comes from."""
+"""Reads the GPU's sensors, and describes the computer that a result comes from."""
 
 import ctypes
 import subprocess
 import threading
-from datetime import datetime
 from pathlib import Path
 
 import pynvml
 
-from llm_inference.bench.results import Conditions, Machine, Origin, Reading
+from llm_inference.bench.results import Conditions, Machine, Reading
 
 REPO = Path(__file__).resolve().parents[3]
 SAMPLE_SECONDS = 0.05
@@ -85,28 +84,12 @@ def describe_machine(power_mode: str) -> Machine:
     )
 
 
-def describe_origin(task: str) -> Origin:
-    # Untracked files do not count: the result files of earlier runs are untracked at first.
-    changes = _git("status", "--porcelain", "--untracked-files=no")
-    return Origin(
-        task=task,
-        time=datetime.now().astimezone().isoformat(timespec="seconds"),
-        git_commit=_git("rev-parse", "HEAD"),
-        git_dirty=changes != "",
-    )
-
-
 def gpu_is_locked() -> bool:
     """True if someone holds the lock of tools/gpu_lock.py."""
-    git_folder = _git("rev-parse", "--path-format=absolute", "--git-common-dir")
-    return (Path(git_folder) / "gpu.lock").exists()
-
-
-def _git(*args: str) -> str:
-    command = ["git", *args]
-    return subprocess.run(
-        command, cwd=REPO, capture_output=True, text=True, check=True
-    ).stdout.strip()
+    # The lock is in the git folder that all worktrees share. Only git knows where that is.
+    command = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    git_folder = subprocess.run(command, cwd=REPO, capture_output=True, text=True, check=True)
+    return (Path(git_folder.stdout.strip()) / "gpu.lock").exists()
 
 
 class _PowerStatus(ctypes.Structure):

@@ -35,6 +35,12 @@ def test_only_the_newest_result_of_a_step_is_drawn():
     assert newest_per_step([RESULT, step_12, newer]) == [newer, step_12]
 
 
+def test_weight_formats_of_one_step_are_all_drawn():
+    bf16 = with_step(RESULT, "07", weight_format="bf16")
+    int4 = with_step(RESULT, "07", weight_format="int4")
+    assert newest_per_step([bf16, int4]) == [bf16, int4]
+
+
 def test_different_work_cannot_share_a_chart():
     with pytest.raises(ValueError, match="cannot share"):
         draw_speed_chart([RESULT, with_step(RESULT, "12", prompt_tokens=9)])
