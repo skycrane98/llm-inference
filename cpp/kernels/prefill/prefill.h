@@ -11,5 +11,10 @@ namespace llm {
 void int4_matmul_tiles(const KernelArgs& args, cudaStream_t stream);
 void round_inputs_simple(const KernelArgs& args, cudaStream_t stream);
 void int4_matmul_int8_simple(const KernelArgs& args, cudaStream_t stream);
+void silu_gate_batch_simple(const KernelArgs& args, cudaStream_t stream);
+void conv_silu_batch_simple(const KernelArgs& args, cudaStream_t stream);
+void state_steps_simple(const KernelArgs& args, cudaStream_t stream);
+void attention_prepare_batch_simple(const KernelArgs& args, cudaStream_t stream);
+void attention_batch_simple(const KernelArgs& args, cudaStream_t stream);
 
 }  // namespace llm

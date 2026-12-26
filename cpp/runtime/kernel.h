@@ -25,6 +25,9 @@ struct Tensor {
     std::size_t bytes() const { return count() * size_of(dtype); }
 };
 
+// A piece of an FP32 array, starting at element `start`, with its own shape. Nothing is copied.
+Tensor part(const Tensor& tensor, std::size_t start, std::vector<std::size_t> shape);
+
 // What every kernel receives, in the order in which the kernel declared it.
 struct KernelArgs {
     std::vector<Tensor> tensors;

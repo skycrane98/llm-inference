@@ -14,6 +14,14 @@ void register_deltanet(KernelRegistry& registry);
 void register_prefill(KernelRegistry& registry);
 void register_test_kernels(KernelRegistry& registry);
 
+Tensor part(const Tensor& tensor, std::size_t start, std::vector<std::size_t> shape) {
+    Tensor result{static_cast<float*>(tensor.data) + start, tensor.dtype, std::move(shape)};
+    if (start + result.count() > tensor.count()) {
+        throw std::logic_error("a part must be inside of its array");
+    }
+    return result;
+}
+
 const KernelRegistry& kernel_registry() {
     static const KernelRegistry registry = [] {
         KernelRegistry r;

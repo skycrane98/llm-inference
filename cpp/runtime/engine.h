@@ -20,6 +20,11 @@
 namespace llm {
 
 // What the engine must know about a model besides the shapes of its weights.
+// A batch takes as long as 128 tokens at once, because the matrix products calculate whole tiles.
+// Fewer tokens than this are faster one at a time.
+constexpr std::size_t kMinBatch = 10;
+constexpr double kL2Eps = 1e-6;  // written into Hugging Face's code, not in config.json
+
 struct EngineSettings {
     double norm_eps = 0;
     std::vector<float> rope_frequencies;
@@ -35,6 +40,10 @@ struct EngineSettings {
     bool use_graph = false;
     // Choose the next token on the GPU. The scores then stay there until somebody asks for them.
     bool sample_on_gpu = false;
+    // Process many prompt tokens at once.
+    bool batch_prompts = false;
+    // Round the inputs of the matrices to INT8 while doing that.
+    bool round_prompt_inputs = false;
 };
 
 enum class StopReason { kMaxTokens, kStopToken, kCallback, kContextFull };
@@ -116,7 +125,16 @@ class Engine {
     // Starts choosing the token for this position, and copying it to chosen_.
     void start_choice(const SamplingParams& sampling, std::size_t position);
     void require_scores() const;
-    void look_up(int token, const Tensor& out);
+    // The rows of the embedding table for these tokens.
+    void look_up(std::span<const int> tokens, const Tensor& out);
+    // The rest of add and add_many, after the last layer: scores, waiting, and the new position.
+    int finish(std::size_t count, bool with_scores, const SamplingParams* sampling);
+
+    // In engine_prefill.cpp:
+    void reserve_batch();
+    void add_many(std::span<const int> tokens, bool with_scores);
+    void multiply_many(const Matrix& matrix, const Tensor& x, const Tensor& out);
+
     // All kernels from the embedding to the output of the last layer.
     void run_layers();
     // Makes graph_ ready for a token at this position.
@@ -171,6 +189,12 @@ class Engine {
         Tensor mixed, active, queries, keys, decay, beta;
         Tensor remembered, found, normed, gated;
     } deltanet_;
+    // Results for many prompt tokens at once, with one row per token.
+    struct {
+        std::size_t tokens = 0;  // how many fit
+        Tensor x, normed, change, projected, active, gated;
+        Tensor rounded, input_scales, starts;  // see round_inputs
+    } batch_;
     Tensor scores_on_gpu_;
 
     std::size_t position_ = 0;  // tokens in the state

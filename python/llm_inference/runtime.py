@@ -24,7 +24,7 @@ INT4 = _native.WeightFormat.INT4
 # Results that live only while one token is calculated. The largest is the list of scores, one FP32
 # number per vocabulary entry: 1 MB for the 27B. All others are vectors of at most 35 KB. The rest
 # leaves room for handling several prompt tokens at once, and is only 0.3% of the GPU memory.
-SCRATCH_BYTES = 64 << 20
+SCRATCH_BYTES = 256 << 20
 
 
 def model_shape(config: ModelConfig) -> _native.ModelShape:
