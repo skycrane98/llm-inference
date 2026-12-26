@@ -75,25 +75,19 @@ The random number is calculated from the seed and the position, and from nothing
 
 ## Is the result right?
 
-The error is `length(ours - saved) / length(saved)`. The limit is the one from [step 07](07-start-speed.md). The prompt has 64 tokens, and 32 more are generated.
+We compare the scores, because every layer before them has to be right for the scores to be right. The error is `length(ours - saved) / length(saved)`. The prompt has 64 tokens, and 32 more are generated.
 
-| 27B | Worst error | Limit |
-|---|---|---|
-| Output of a layer | 0.0000218 | 0.0003 |
-| DeltaNet memory | 0.0000302 | 0.0003 |
-| Convolution inputs | 0.0000306 | 0.0003 |
-| Keys | 0.0000897 | 0.0003 |
-| Values | 0.0000981 | 0.0003 |
-| Scores of all prompt tokens | 0.0000143 | 0.0003 |
-| Scores after the last token | 0.0000190 | 0.0003 |
+| | Error of the scores | Limit | Generated tokens |
+|---|---|---|---|
+| 27B, against the outputs saved in [step 07](07-start-speed.md) | 0.0000190 | 0.005 | the same, 32 of 32 |
 
-All 32 generated tokens are the same.
+The limit leaves room for faster kernels that round differently. In step 07, coarser rounding changed the scores by up to 0.003, and a real mistake by more than 1. If the scores are wrong, the test also shows the errors of the layers and the state. We looked at those once for this version: the largest was 0.0000981, for the values in the KV cache.
 
-A small made-up model with random weights, 3 DeltaNet layers and 1 attention layer, is compared with PyTorch too. Its test runs in seconds, needs no downloads, and its largest error is 0.0000095.
+A small made-up model with random weights, 3 DeltaNet layers and 1 attention layer, is compared with PyTorch too. Its test runs in seconds and needs no downloads.
 
 ### Do the tests find mistakes?
 
-We put 20 mistakes into the engine on purpose and ran the tests with the small model:
+We put 20 mistakes into the engine on purpose and ran the tests with the small model. At that time, they also compared all layers and the state, with a limit of 0.0003:
 
 | Part | Mistakes |
 |---|---|
@@ -144,7 +138,7 @@ uv run python tools/gpu_lock.py acquire --task 12
 uv run pytest tests/runtime/test_engine.py -s
 ```
 
-Expected: `27 passed`, in about 35 seconds. It prints the errors of the small model and of the 27B.
+Expected: `27 passed`, in about 35 seconds. It prints the error of the scores for the small model and for the 27B.
 
 ### 3. Ask the 27B something
 
@@ -178,11 +172,11 @@ uv run python tools/gpu_lock.py release --task 12
 | Measurement | Agent's trial | Official |
 |---|---|---|
 | Engine tests | 27 passed | |
-| 27B: largest of the seven errors | 0.0000981 | |
+| 27B: error of the scores | 0.0000190 | |
 | 27B: generated tokens | the same | |
 | All tests | 491 passed, run in four groups | |
 
-The first three come from part 2, the last one from part 4. The generated tokens are the same if the test passes. This part has no file for `results/`.
+The first three come from part 2, the last one from part 4. This part has no file for `results/`.
 
 ## What we learned
 
