@@ -32,6 +32,7 @@ class Variant:
 
     kernels: dict[str, str]  # kernel name -> variant, for all kernels that are not "simple"
     merge_matrices: bool = False  # one kernel for all matrices with the same input
+    fuse_deltanet: bool = False  # two kernels for everything between DeltaNet's matrices
 
 
 _FAST_KERNELS = {"int4_matvec": "wide", "rms_norm": "parallel"}
@@ -43,8 +44,9 @@ KERNEL_VARIANTS = {
     "int4-wide": Variant({"int4_matvec": "wide"}),
     "rms-norm": Variant(_FAST_KERNELS),
     "merged-matrices": Variant(_FAST_KERNELS, merge_matrices=True),
+    "fused-deltanet": Variant(_FAST_KERNELS, merge_matrices=True, fuse_deltanet=True),
 }
-NEWEST_VARIANT = "merged-matrices"
+NEWEST_VARIANT = "fused-deltanet"
 
 
 def rope_frequencies(config: ModelConfig) -> list[float]:
@@ -87,6 +89,7 @@ class CudaEngine:
             rope_frequencies(config),
             variant.kernels,
             variant.merge_matrices,
+            variant.fuse_deltanet,
         )
         self._stats = EngineStats()
 

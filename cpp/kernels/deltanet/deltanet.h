@@ -18,6 +18,8 @@ void state_decay_simple(const KernelArgs& args, cudaStream_t stream);
 void state_read_simple(const KernelArgs& args, cudaStream_t stream);
 void state_update_simple(const KernelArgs& args, cudaStream_t stream);
 void head_norm_simple(const KernelArgs& args, cudaStream_t stream);
+void conv_silu_simple(const KernelArgs& args, cudaStream_t stream);
+void state_step_simple(const KernelArgs& args, cudaStream_t stream);
 
 #ifdef __CUDACC__
 // BF16 is the upper half of an FP32 number, so shifting it back is an exact conversion.

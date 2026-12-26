@@ -39,6 +39,9 @@ Tensor part(const Tensor& tensor, std::size_t start, Shape shape) {
 
 Engine::Engine(ModelMemory& memory, EngineSettings settings)
     : memory_(memory), settings_(std::move(settings)) {
+    if (settings_.fuse_deltanet && !settings_.merge_matrices) {
+        throw std::invalid_argument("fuse_deltanet needs merge_matrices");
+    }
     if (const auto missing = memory.missing_weights(); !missing.empty()) {
         throw std::invalid_argument("weight " + missing.front() + " was not uploaded");
     }
@@ -364,13 +367,23 @@ Tensor Engine::deltanet(const DeltaNet& layer, const Tensor& x) {
         // Each of the other three follows directly before its result is needed.
         multiply(layer.in_proj_qkv, x, t.projected);
     }
-    run("conv_step", {t.projected, layer.conv, layer.conv_inputs, t.mixed});
-    run("silu", {t.mixed, t.active});
     // Query, key and value lie one after the other. Nothing is copied.
     const std::size_t size = t.queries.count();
     const Tensor query = part(t.active, 0, t.queries.shape);
     const Tensor key = part(t.active, size, t.keys.shape);
     const Tensor value = part(t.active, 2 * size, t.found.shape);
+    if (settings_.fuse_deltanet) {
+        run("conv_silu", {t.projected, layer.conv, layer.conv_inputs, t.active});
+        run("state_step",
+            {layer.memory, query, key, value, t.a, t.b, layer.a_log, layer.dt_bias, layer.norm, t.z,
+             t.gated},
+            {kL2Eps, settings_.norm_eps});
+        multiply(layer.out_proj, t.gated, mlp_.change);
+        return mlp_.change;
+    }
+
+    run("conv_step", {t.projected, layer.conv, layer.conv_inputs, t.mixed});
+    run("silu", {t.mixed, t.active});
     run("l2_norm", {query, t.queries},
         {kL2Eps, 1 / std::sqrt(static_cast<double>(t.queries.shape[1]))});
     run("l2_norm", {key, t.keys}, {kL2Eps, 1});
