@@ -50,6 +50,36 @@ void register_attention(KernelRegistry& registry) {
                   {{"x", DType::kF32, kIn}, {"gate", DType::kF32, kIn}, {"out", DType::kF32, kOut}},
                   {},
                   output_gate_simple});
+
+    // Three kernels that do the work of all the others, plus the norms of queries and keys.
+    registry.add({"attention_prepare",
+                  "simple",
+                  {{"projected", DType::kF32, kIn},
+                   {"keys", DType::kF32, kIn},
+                   {"values", DType::kF32, kIn},
+                   {"q_norm", DType::kBF16, kIn},
+                   {"k_norm", DType::kBF16, kIn},
+                   {"frequencies", DType::kF32, kIn},
+                   {"key_cache", DType::kF16, kInOut},
+                   {"value_cache", DType::kF16, kInOut},
+                   {"queries", DType::kF32, kOut}},
+                  {"position", "eps"},
+                  attention_prepare_simple});
+    registry.add({"attention_chunks",
+                  "simple",
+                  {{"queries", DType::kF32, kIn},
+                   {"key_cache", DType::kF16, kIn},
+                   {"value_cache", DType::kF16, kIn},
+                   {"out", DType::kF32, kOut}},
+                  {"tokens"},
+                  attention_chunks_simple});
+    registry.add({"attention_finish",
+                  "simple",
+                  {{"chunks", DType::kF32, kIn},
+                   {"projected", DType::kF32, kIn},
+                   {"out", DType::kF32, kOut}},
+                  {},
+                  attention_finish_simple});
 }
 
 }  // namespace llm

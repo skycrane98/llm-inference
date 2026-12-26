@@ -3,6 +3,7 @@
 #include <cuda_runtime.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 
 #include "runtime/kernel.h"
@@ -32,6 +33,28 @@ inline __device__ float warp_sum(float value) {
         value += __shfl_xor_sync(0xffffffff, value, distance);
     }
     return value;
+}
+
+// Adds up one number of each thread of the block. Every thread gets the result.
+// `sums` is shared memory with one number per warp.
+inline __device__ float block_sum(float value, float* sums) {
+    const unsigned warp = threadIdx.x / kWarp;
+    value = warp_sum(value);
+    if (threadIdx.x % kWarp == 0) {
+        sums[warp] = value;
+    }
+    __syncthreads();
+    float total = 0;
+    for (unsigned w = 0; w < blockDim.x / kWarp; ++w) {
+        total += sums[w];
+    }
+    __syncthreads();  // only now may the next call overwrite `sums`
+    return total;
+}
+
+// BF16 is the upper half of an FP32 number, so shifting it back is an exact conversion.
+inline __device__ float bf16_to_float(std::uint16_t bits) {
+    return __uint_as_float(static_cast<unsigned>(bits) << 16);
 }
 
 // A kernel that gets arrays of the wrong size reads foreign memory and returns wrong numbers

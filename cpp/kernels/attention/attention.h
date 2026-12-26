@@ -14,5 +14,8 @@ void attention_scores_simple(const KernelArgs& args, cudaStream_t stream);
 void softmax_simple(const KernelArgs& args, cudaStream_t stream);
 void attention_mix_simple(const KernelArgs& args, cudaStream_t stream);
 void output_gate_simple(const KernelArgs& args, cudaStream_t stream);
+void attention_prepare_simple(const KernelArgs& args, cudaStream_t stream);
+void attention_chunks_simple(const KernelArgs& args, cudaStream_t stream);
+void attention_finish_simple(const KernelArgs& args, cudaStream_t stream);
 
 }  // namespace llm

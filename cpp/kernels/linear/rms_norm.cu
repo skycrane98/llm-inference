@@ -7,11 +7,6 @@ namespace {
 
 constexpr std::size_t kMaxWarps = 32;  // of one block
 
-// BF16 is the upper half of an FP32 number, so shifting it back is an exact conversion.
-__device__ float from_bf16(std::uint16_t bits) {
-    return __uint_as_float(static_cast<unsigned>(bits) << 16);
-}
-
 // out = x / sqrt(mean(x * x) + eps) * (1 + weight), for each row of x.
 //
 // One thread handles one whole vector. For the norms between the layers there is only one, so this
@@ -32,7 +27,7 @@ __global__ void rms_norm_kernel(const float* x, const std::uint16_t* weight, flo
     const float scale = rsqrtf(sum / static_cast<float>(size) + eps);  // 1 / sqrt(...)
     for (std::size_t i = 0; i < size; ++i) {
         // The stored weights are differences from 1.
-        out[i] = x[i] * scale * (1.0f + from_bf16(weight[i]));
+        out[i] = x[i] * scale * (1.0f + bf16_to_float(weight[i]));
     }
 }
 
@@ -61,7 +56,7 @@ __global__ void rms_norm_parallel_kernel(const float* x, const std::uint16_t* we
     }
     const float scale = rsqrtf(total / static_cast<float>(size) + eps);
     for (std::size_t i = thread; i < size; i += threads) {
-        out[i] = x[i] * scale * (1.0f + from_bf16(weight[i]));
+        out[i] = x[i] * scale * (1.0f + bf16_to_float(weight[i]));
     }
 }
 

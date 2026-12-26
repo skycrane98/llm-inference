@@ -26,6 +26,8 @@ struct EngineSettings {
     bool merge_matrices = false;
     // Do everything between the matrices of a DeltaNet layer with two kernels instead of 13.
     bool fuse_deltanet = false;
+    // The same for attention layers, with three kernels instead of 11.
+    bool fuse_attention = false;
 };
 
 enum class StopReason { kMaxTokens, kStopToken, kCallback, kContextFull };
@@ -141,6 +143,7 @@ class Engine {
         Tensor qkv, projected, keys, values;  // the first one is the other three together
         Tensor queries, gate, normed_queries, normed_keys;
         Tensor rotated_queries, rotated_keys, scores, shares, mixed, gated;
+        Tensor chunks;  // see attention_chunks
     } attention_;
     struct {
         Tensor all, projected, z, a, b;  // the first one is the other four together

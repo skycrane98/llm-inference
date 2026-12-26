@@ -15,6 +15,9 @@ namespace {
 
 using Shape = std::vector<std::size_t>;
 
+// attention_chunks: a chunk has 64 tokens. With more than 80 * 64 tokens, the chunks grow instead,
+// because the GPU's 82 core clusters are then busy with 4 blocks each.
+constexpr std::size_t kChunk = 64, kMaxChunks = 80;
 constexpr double kL2Eps = 1e-6;  // written into Hugging Face's code, not in config.json
 
 // The same memory with another shape.
@@ -39,8 +42,8 @@ Tensor part(const Tensor& tensor, std::size_t start, Shape shape) {
 
 Engine::Engine(ModelMemory& memory, EngineSettings settings)
     : memory_(memory), settings_(std::move(settings)) {
-    if (settings_.fuse_deltanet && !settings_.merge_matrices) {
-        throw std::invalid_argument("fuse_deltanet needs merge_matrices");
+    if ((settings_.fuse_deltanet || settings_.fuse_attention) && !settings_.merge_matrices) {
+        throw std::invalid_argument("the fused kernels need merge_matrices");
     }
     if (const auto missing = memory.missing_weights(); !missing.empty()) {
         throw std::invalid_argument("weight " + missing.front() + " was not uploaded");
@@ -102,7 +105,8 @@ Engine::Engine(ModelMemory& memory, EngineSettings settings)
                           .scores = scratch(per_token),
                           .shares = scratch(per_token),
                           .mixed = scratch(query),
-                          .gated = scratch(query)};
+                          .gated = scratch(query),
+                          .chunks = scratch({kMaxChunks, heads, shape.head_dim + 2})};
         }
         if (const auto* d = std::get_if<DeltaNet>(&layer.mixer); d && !deltanet_.projected.data) {
             const std::size_t channels = shape.conv_channels, heads = shape.value_heads;
@@ -334,6 +338,20 @@ Tensor Engine::attention(const Attention& layer, const Tensor& x) {
         multiply(layer.qkv, x, t.qkv);
     } else {
         multiply(layer.q_proj, x, t.projected);
+    }
+    if (settings_.fuse_attention) {
+        run("attention_prepare",
+            {t.projected, t.keys, t.values, layer.q_norm, layer.k_norm, frequencies_, layer.keys,
+             layer.values, t.rotated_queries},
+            {position, eps});
+        const std::size_t tokens = position_ + 1;
+        const std::size_t count = std::min((tokens + kChunk - 1) / kChunk, kMaxChunks);
+        const Tensor chunks = part(t.chunks, 0, {count, t.chunks.shape[1], t.chunks.shape[2]});
+        run("attention_chunks", {t.rotated_queries, layer.keys, layer.values, chunks},
+            {static_cast<double>(tokens)});
+        run("attention_finish", {chunks, t.projected, t.gated});
+        multiply(layer.o_proj, t.gated, mlp_.change);
+        return mlp_.change;
     }
     run("split_query_gate", {t.projected, t.queries, t.gate});
     if (!settings_.merge_matrices) {

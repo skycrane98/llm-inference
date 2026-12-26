@@ -51,6 +51,7 @@ KERNEL_VARIANTS = [
     "rms-norm",
     "merged-matrices",
     "fused-deltanet",
+    "fused-attention",
 ]
 
 
