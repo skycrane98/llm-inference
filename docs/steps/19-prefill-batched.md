@@ -1,10 +1,10 @@
 # Step 19: Process many prompt tokens at once
 
-**Task:** 19 · **PR:** [#27](https://github.com/skycrane98/llm-inference/pull/27) · **Previous step:** [13, Choose the next token on the GPU](13-opt-sync.md)
+**Task:** 19 · **PR:** [#27](https://github.com/skycrane98/llm-inference/pull/27) and [#28](https://github.com/skycrane98/llm-inference/pull/28) · **Previous step:** [13, Choose the next token on the GPU](13-opt-sync.md)
 
 ## In short
 
-The engine used to read a prompt one token at a time, as slowly as it writes. Now it processes up to 512 tokens together: 568 instead of 44 prompt tokens per second with a prompt of 128 tokens, so the answer starts after 0.25 instead of 2.96 seconds. To get there, the inputs of the matrices are rounded to 8 bits. This changes the scores, but on natural text we could not measure worse predictions.
+The engine used to read a prompt one token at a time, as slowly as it writes. Now it processes up to 512 tokens together: 568 instead of 44 prompt tokens per second with a prompt of 128 tokens, so the answer starts after 0.25 instead of 2.96 seconds. To get there, the inputs of the matrices are rounded to 8 bits. This changes the scores, but on natural text we could not measure worse predictions. In a second part, a faster attention kernel shortens the wait after a prompt of 32,768 tokens from 101 to 61 seconds.
 
 ## The problem
 
@@ -33,11 +33,19 @@ Example with the scale 0.02: the inputs 2.54, 0.31 and -1.00 become 127, 16 and 
 
 Only prompts are processed like this. When writing, the limit is reading the weights, so rounding would gain nothing, and the engine stays with FP32.
 
-### Three parts that need care
+### Three parts that need care (part 1)
 
 - **Attention.** A token must not see the tokens after it, although they are calculated at the same time. So each token stops at its own place in the cache.
 - **DeltaNet.** Its table changes with every token, and each token needs the table that the one before it left. So the tokens still go one after the other here. But the table stays in the fast shared memory until all 512 are finished.
 - **Short batches.** The matrix kernel always calculates tiles of 128 tokens. A batch of 4 takes as long as one of 128, so fewer than 10 tokens are processed one at a time.
+
+### Attention without sums between threads (part 2)
+
+With long prompts, attention took most of the time: every token looks at all tokens before it. For each pair of tokens, a query and a key with 256 numbers each are multiplied and added up. The result is the score of the pair.
+
+In part 1, 32 threads shared this work, 8 numbers each. Then their 32 sums had to be added up, which takes 5 rounds of passing numbers between threads. This was more work than the 8 multiplications before it.
+
+In part 2, one thread calculates whole scores alone: for 6 query heads and 8 tokens of the cache at the same time, from the first of the 256 numbers to the last. That is 48 scores, and nothing has to be passed on. This is the same trick as in the matrix product. The values are mixed in the same way: each thread calculates 16 of the 256 columns, for 6 query heads.
 
 ## Code walkthrough
 
@@ -45,7 +53,7 @@ Only prompts are processed like this. When writing, the limit is reading the wei
 
 **2. [`int4_matmul.cu`](../../cpp/kernels/prefill/int4_matmul.cu)** is the same product in FP32, for comparison.
 
-**3. [`deltanet.cu`](../../cpp/kernels/prefill/deltanet.cu), [`attention.cu`](../../cpp/kernels/prefill/attention.cu) and [`mlp.cu`](../../cpp/kernels/prefill/mlp.cu)** contain the other kernels for many tokens.
+**3. [`deltanet.cu`](../../cpp/kernels/prefill/deltanet.cu), [`attention.cu`](../../cpp/kernels/prefill/attention.cu) and [`mlp.cu`](../../cpp/kernels/prefill/mlp.cu)** contain the other kernels for many tokens. In `attention.cu`, `attention_batch_kernel` is from part 1 and `attention_tiles_kernel` from part 2.
 
 **4. [`engine_prefill.cpp`](../../cpp/runtime/engine_prefill.cpp)** connects them. `add_many` goes through all layers with one row per token. Its arrays need more working memory on the GPU: 256 instead of 64 MiB.
 
@@ -72,10 +80,10 @@ Expected: all tests pass in about a minute and a half.
 ### 2. Measure
 
 ```powershell
-uv run python -m llm_inference.bench engine --task 19 --power-mode "Turbo" --backend cuda --variant batched-prompt --model Qwen3.8-27B-INT4
+uv run python -m llm_inference.bench engine --task 19 --power-mode "Turbo" --backend cuda --variant tiled-attention --model Qwen3.8-27B-INT4
 ```
 
-Expected: about 570 prompt tokens per second after less than a minute. With `--variant batched-prompt-fp32`, it uses the product without rounding. With `--prompt-tokens 32768`, it takes about 11 minutes.
+Expected: about 570 prompt tokens per second after less than a minute. `--variant batched-prompt` is part 1, and `batched-prompt-fp32` also uses the product without rounding. With `--prompt-tokens 32768`, it takes about 7 minutes.
 
 ```powershell
 uv run python tests/runtime/measure_timeline.py --prompt 4096
@@ -107,9 +115,12 @@ Median of five runs with 256 generated tokens each:
 |---|---|---|---|---|---|
 | 128 | [one at a time](../../results/13-cuda-Qwen3.8-27B-INT4-int4-128-20261226-132531.json) | 43.6 | 2.96 s | 41.5 | 1,459, 0.11 s |
 | 128 | [at once, FP32](../../results/19-cuda-Qwen3.8-27B-INT4-int4-128-20261226-143904.json) | 263 | 0.51 s | 41.7 | |
-| 128 | [at once, INT8](../../results/19-cuda-Qwen3.8-27B-INT4-int4-128-20261226-143818.json) | **568** | **0.25 s** | 41.6 | |
-| 4,096 | [at once, INT8](../../results/19-cuda-Qwen3.8-27B-INT4-int4-4096-20261226-143952.json) | **625** | **6.6 s** | 39.6 | 1,946, 2.1 s |
-| 32,768 | [at once, INT8](../../results/19-cuda-Qwen3.8-27B-INT4-int4-32768-20261226-144118.json) | **323** | **101 s** | 32.9 | 1,663, 19.7 s |
+| 128 | [at once, INT8](../../results/19-cuda-Qwen3.8-27B-INT4-int4-128-20261226-143818.json) | 568 | 0.25 s | 41.6 | |
+| 128 | [part 2](../../results/19-cuda-Qwen3.8-27B-INT4-int4-128-20261226-152005.json) | **570** | **0.25 s** | 41.6 | |
+| 4,096 | [at once, INT8](../../results/19-cuda-Qwen3.8-27B-INT4-int4-4096-20261226-143952.json) | 625 | 6.6 s | 39.6 | 1,946, 2.1 s |
+| 4,096 | [part 2](../../results/19-cuda-Qwen3.8-27B-INT4-int4-4096-20261226-152050.json) | **689** | **6.0 s** | 39.6 | |
+| 32,768 | [at once, INT8](../../results/19-cuda-Qwen3.8-27B-INT4-int4-32768-20261226-144118.json) | 323 | 101 s | 32.9 | 1,663, 19.7 s |
+| 32,768 | [part 2](../../results/19-cuda-Qwen3.8-27B-INT4-int4-32768-20261226-152212.json) | **533** | **61 s** | 32.9 | |
 
 One token at a time was not measured with 4,096 and 32,768 tokens.
 
@@ -117,19 +128,19 @@ One token at a time was not measured with 4,096 and 32,768 tokens.
 
 Measured inside the engine with `measure_timeline.py --prompt`, in microseconds per prompt token. We kept no file of the profiles:
 
-| Part | Prompt of 4,096 | Prompt of 32,768 |
-|---|---|---|
-| All matrices | 1,082 (63%) | 1,024 (32%) |
-| Attention | 249 (14%) | 1,866 (58%) |
-| DeltaNet table, one token after the other | 320 (19%) | 284 (9%) |
-| Everything else, with the gaps | 70 (4%) | 66 (2%) |
-| Total | 1,721 | 3,240 |
+| Part | 4,096 tokens, part 1 | Part 2 | 32,768 tokens, part 1 | Part 2 |
+|---|---|---|---|---|
+| All matrices | 1,082 (63%) | 1,101 (70%) | 1,024 (32%) | 1,054 (54%) |
+| Attention | 249 (14%) | **66** (4%) | 1,866 (58%) | **507** (26%) |
+| DeltaNet table, one token after the other | 320 (19%) | 331 (21%) | 284 (9%) | 314 (16%) |
+| Everything else, with the gaps | 70 (4%) | 73 (5%) | 66 (2%) | 70 (4%) |
+| Total | 1,721 | 1,571 | 3,240 | 1,945 |
 
-With the profiler, the engine is a little slower than in the benchmark (1,601 and 3,092).
+With the profiler, the engine is a little slower than in the benchmark (1,601 and 1,451 with 4,096 tokens, 3,092 and 1,876 with 32,768).
 
 ### Size of a batch
 
-Trial, prompt tokens per second, median of five:
+Trial with part 1, prompt tokens per second, median of five:
 
 | Tokens in a batch | Prompt of 1,024 | Prompt of 4,096 |
 |---|---|---|
@@ -143,6 +154,7 @@ Trial, prompt tokens per second, median of five:
 |---|---|
 | FP32, saved prompt of the 27B (64 tokens) | Error of the scores 0.000036, limit 0.005. The next 32 tokens are the same |
 | FP32, 1,100 tokens in three batches | Error of the scores 0.0003, limit 0.005 |
+| The same two checks with the attention of part 2 | 0.000021 and 0.0003 |
 | INT8, saved prompt of the 27B | Error of the scores 0.0156, limit 0.03. The next 32 tokens are the same |
 | INT8, small model, the same prompt in different batches | Exactly the same scores |
 | INT8 product against an exact one with the same rounded inputs | Error 0.0000006 at most |
@@ -151,13 +163,13 @@ The limit for INT8 is higher, because the rounding explains the error. To be sur
 
 Does the rounding make the model worse? [`measure_rounding.py`](../../tests/golden/measure_rounding.py) compares 409 places in 4,096 tokens of WikiText-2:
 
-| | One at a time, FP32 | At once, INT8 |
-|---|---|---|
-| Perplexity (lower is better) | 5.771 | 5.780 (+0.14%, standard error 0.13%) |
-| Same most likely token | | 98.8% |
-| Error of the scores | | 0.011 (median), 0.106 (largest) |
+| | One at a time, FP32 | At once, INT8 | Part 2 |
+|---|---|---|---|
+| Perplexity (lower is better) | 5.771 | 5.780 (+0.14%, standard error 0.13%) | 5.781 (+0.17%, standard error 0.13%) |
+| Same most likely token | | 98.8% | 99.5% |
+| Error of the scores | | 0.011 (median), 0.106 (largest) | 0.011 (median), 0.107 (largest) |
 
-The difference in perplexity is about as large as its uncertainty. So we cannot tell it apart from zero.
+Both differences in perplexity are about as large as their uncertainty. So we cannot tell them apart from zero, or from each other.
 
 ## What we learned
 
@@ -166,7 +178,8 @@ The difference in perplexity is about as large as its uncertainty. So we cannot 
 - **Rounding only some of the matrices did not help.** Each kind of matrix alone (inputs or outputs of attention and DeltaNet, or either half of the MLP) already gave errors of 0.2 to 0.4 on the worst of 14 prompts.
 - **The start of an answer is a little slower now.** After a pause, the GPU needs about two seconds to reach its full speed. The slow prompts used to hide that. Now it falls into the first tokens of the answer: 26.9 ms per token for the first 32, 24.7 ms for the next, then 24.0 ms as before. The benchmark warms the GPU up first, so it does not show this.
 - **Single kernels are measured too slow.** Started alone, the matrices took 1,489 microseconds per token, but only 1,082 inside the engine. So a table of where the time goes must come from the engine itself.
-- **We are still 2.6 times slower than llama.cpp with 128 tokens, and 5 times with 32,768.** With 32,768 tokens, attention takes 58% of the time. It uses only a small part of the GPU's calculating power, so it can become much faster. The DeltaNet table is the next step.
+- **Passing numbers between threads is expensive.** The new attention kernel does the same multiplications as the old one, but takes only a quarter of the time (3.7 times faster inside the engine).
+- **We are still 2.6 times slower than llama.cpp with 128 tokens, and 3 times with 32,768.** The matrices now take most of the time again. The DeltaNet table is the next step.
 
 ## Check your understanding
 
@@ -194,7 +207,7 @@ The difference in perplexity is about as large as its uncertainty. So we cannot 
    The changes go in both directions. What counts is how well the model predicts the real text, and there the difference is as small as the uncertainty of the measurement.
    </details>
 
-5. Why does the speed fall from 625 to 323 tokens per second with a longer prompt?
+5. Why does the speed fall from 689 to 533 tokens per second with a longer prompt?
    <details><summary>Answer</summary>
 
    In the 16 attention layers, every token looks at all tokens before it. The later a token comes, the more there are. The other parts take the same time for every token.
