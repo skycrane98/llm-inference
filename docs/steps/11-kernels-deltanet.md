@@ -1,6 +1,6 @@
 # Step 11: Simple Gated DeltaNet kernels
 
-**Task:** 11 · **PR:** PR_LINK · **Previous step:** [10, attention and KV cache kernels](10-kernels-attention.md)
+**Task:** 11 · **PR:** [#16](https://github.com/skycrane98/llm-inference/pull/16) · **Previous step:** [10, attention and KV cache kernels](10-kernels-attention.md)
 
 ## In short
 
