@@ -19,6 +19,12 @@
 
 namespace llm {
 
+// A batch takes as long as 128 tokens at once, because the matrix products calculate whole tiles.
+// Fewer tokens than this are faster one at a time. Without round_prompt_inputs, a batch takes twice
+// as long, so there it would be 21. That version is only for comparison.
+constexpr std::size_t kMinBatch = 10;
+constexpr double kL2Eps = 1e-6;  // written into Hugging Face's code, not in config.json
+
 // What the engine must know about a model besides the shapes of its weights.
 struct EngineSettings {
     double norm_eps = 0;
@@ -35,6 +41,10 @@ struct EngineSettings {
     bool use_graph = false;
     // Choose the next token on the GPU. The scores then stay there until somebody asks for them.
     bool sample_on_gpu = false;
+    // Process many prompt tokens at once.
+    bool batch_prompts = false;
+    // Round the inputs of the matrices to INT8 while doing that.
+    bool round_prompt_inputs = false;
 };
 
 enum class StopReason { kMaxTokens, kStopToken, kCallback, kContextFull };
@@ -46,10 +56,11 @@ struct EngineSnapshot {
     std::vector<float> scores;     // empty if they were not calculated
 };
 
-// Runs a model with INT4 weights, one token at a time. It launches every kernel of a token without
-// waiting: the stream keeps them in order. The CPU waits once, at the end of the token.
+// Runs a model with INT4 weights: one token at a time, or many prompt tokens at once. It launches
+// all kernels without waiting: the stream keeps them in order. The CPU waits once, at the end of
+// the token or batch.
 //
-// If a method throws in the middle of a token, call `reset` or `restore` before continuing.
+// If a method throws in the middle of that, call `reset` or `restore` before continuing.
 class Engine {
    public:
     // All weights must be uploaded. `memory` must live longer than the engine.
@@ -57,10 +68,10 @@ class Engine {
 
     void reset();
 
-    // Adds prompt tokens to the state. `after_token` is called after each one, and may throw to
-    // interrupt a long prompt. Throws std::invalid_argument, without changing the state, if there
-    // are no tokens, if they do not fit, or if one is not in the vocabulary.
-    void prefill(std::span<const int> tokens, const std::function<void()>& after_token);
+    // Adds prompt tokens to the state. `after_batch` is called after every token or batch, and may
+    // throw to interrupt a long prompt. Throws std::invalid_argument, without changing the state,
+    // if there are no tokens, if they do not fit, or if one is not in the vocabulary.
+    void prefill(std::span<const int> tokens, const std::function<void()>& after_batch);
 
     // Generates up to `max_tokens`. Every token is in the state before `on_token` gets it. The next
     // one may be chosen already then, so `on_token` must not change the state.
@@ -116,7 +127,16 @@ class Engine {
     // Starts choosing the token for this position, and copying it to chosen_.
     void start_choice(const SamplingParams& sampling, std::size_t position);
     void require_scores() const;
-    void look_up(int token, const Tensor& out);
+    // The rows of the embedding table for these tokens.
+    void look_up(std::span<const int> tokens, const Tensor& out);
+    // The rest of add and add_many, after the last layer: scores, waiting, and the new position.
+    int finish(std::size_t count, bool with_scores, const SamplingParams* sampling);
+
+    // In engine_prefill.cpp:
+    void reserve_batch();
+    void add_many(std::span<const int> tokens, bool with_scores);
+    void multiply_many(const Matrix& matrix, const Tensor& x, const Tensor& out);
+
     // All kernels from the embedding to the output of the last layer.
     void run_layers();
     // Makes graph_ ready for a token at this position.
@@ -171,6 +191,12 @@ class Engine {
         Tensor mixed, active, queries, keys, decay, beta;
         Tensor remembered, found, normed, gated;
     } deltanet_;
+    // Results for many prompt tokens at once, with one row per token.
+    struct {
+        std::size_t tokens = 0;  // how many fit
+        Tensor x, normed, change, projected, active, gated;
+        Tensor rounded, input_scales, starts;  // see round_inputs
+    } batch_;
     Tensor scores_on_gpu_;
 
     std::size_t position_ = 0;  // tokens in the state

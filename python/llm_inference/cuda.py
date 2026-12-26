@@ -36,6 +36,8 @@ class Variant:
     fuse_attention: bool = False  # three kernels for everything between attention's matrices
     use_graph: bool = False  # start the kernels of all layers with a single call
     sample_on_gpu: bool = False  # choose the next token on the GPU
+    batch_prompts: bool = False  # process many prompt tokens at once
+    round_prompt_inputs: bool = False  # and round the inputs of their matrices to INT8
 
 
 _FAST_KERNELS = {"int4_matvec": "wide", "rms_norm": "parallel"}
@@ -67,7 +69,13 @@ KERNEL_VARIANTS = {
         sample_on_gpu=True,
     ),
 }
-NEWEST_VARIANT = "gpu-sampling"
+KERNEL_VARIANTS["batched-prompt-fp32"] = replace(
+    KERNEL_VARIANTS["gpu-sampling"], batch_prompts=True
+)
+KERNEL_VARIANTS["batched-prompt"] = replace(
+    KERNEL_VARIANTS["batched-prompt-fp32"], round_prompt_inputs=True
+)
+NEWEST_VARIANT = "batched-prompt"
 
 
 def rope_frequencies(config: ModelConfig) -> list[float]:
@@ -114,6 +122,8 @@ class CudaEngine:
             variant.fuse_attention,
             variant.use_graph,
             variant.sample_on_gpu,
+            variant.batch_prompts,
+            variant.round_prompt_inputs,
         )
         self._stats = EngineStats()
 

@@ -21,10 +21,10 @@ from llm_inference.quant.int4 import Int4Matrix
 BF16 = _native.WeightFormat.BF16
 INT4 = _native.WeightFormat.INT4
 
-# Results that live only while one token is calculated. The largest is the list of scores, one FP32
-# number per vocabulary entry: 1 MB for the 27B. All others are vectors of at most 35 KB. The rest
-# leaves room for handling several prompt tokens at once, and is only 0.3% of the GPU memory.
-SCRATCH_BYTES = 64 << 20
+# Results that live only while some tokens are calculated. Most of it is for batches of 512 prompt
+# tokens: 163 MiB for the 27B. With the longest context, about 211 MiB are used in total. All of it
+# is 1% of the GPU memory.
+SCRATCH_BYTES = 256 << 20
 
 
 def model_shape(config: ModelConfig) -> _native.ModelShape:

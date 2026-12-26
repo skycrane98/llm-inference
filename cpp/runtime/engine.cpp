@@ -20,7 +20,6 @@ using Shape = std::vector<std::size_t>;
 // more than 80 * 16 tokens, the chunks grow instead: with the 4 key/value heads of the 27B, 80
 // chunks are 320 blocks, about 4 for each of the GPU's 82 core clusters.
 constexpr std::size_t kChunk = 16, kMaxChunks = 80;
-constexpr double kL2Eps = 1e-6;  // written into Hugging Face's code, not in config.json
 
 // The same memory with another shape.
 Tensor reshaped(const Tensor& tensor, Shape shape) {
@@ -31,21 +30,15 @@ Tensor reshaped(const Tensor& tensor, Shape shape) {
     return result;
 }
 
-// Some elements of an FP32 array, from `start` on.
-Tensor part(const Tensor& tensor, std::size_t start, Shape shape) {
-    Tensor result{static_cast<float*>(tensor.data) + start, tensor.dtype, std::move(shape)};
-    if (start + result.count() > tensor.count()) {
-        throw std::logic_error("a part must be inside of its array");
-    }
-    return result;
-}
-
 }  // namespace
 
 Engine::Engine(ModelMemory& memory, EngineSettings settings)
     : memory_(memory), settings_(std::move(settings)) {
     if ((settings_.fuse_deltanet || settings_.fuse_attention) && !settings_.merge_matrices) {
         throw std::invalid_argument("the fused kernels need merge_matrices");
+    }
+    if (settings_.batch_prompts && !settings_.merge_matrices) {
+        throw std::invalid_argument("batch_prompts needs merge_matrices");
     }
     if (settings_.use_graph && !settings_.fuse_attention) {
         throw std::invalid_argument("use_graph needs fuse_attention");
@@ -144,6 +137,9 @@ Engine::Engine(ModelMemory& memory, EngineSettings settings)
                      cudaMemcpyHostToDevice),
           "copy the RoPE frequencies");
     reset();
+    if (settings_.batch_prompts) {
+        reserve_batch();
+    }
     if (settings_.use_graph) {
         prepare_graph(0);  // it needs GPU memory: if there is too little, fail now, not later
     }
@@ -250,7 +246,7 @@ void Engine::reset() {
     has_scores_ = false;
 }
 
-void Engine::prefill(std::span<const int> tokens, const std::function<void()>& after_token) {
+void Engine::prefill(std::span<const int> tokens, const std::function<void()>& after_batch) {
     if (tokens.empty()) {
         throw std::invalid_argument("prefill needs at least one token");
     }
@@ -265,9 +261,16 @@ void Engine::prefill(std::span<const int> tokens, const std::function<void()>& a
     if (!std::ranges::all_of(tokens, [&](int t) { return t >= 0 && t < vocabulary; })) {
         throw std::invalid_argument("tokens must be from 0 to " + std::to_string(vocabulary - 1));
     }
-    for (std::size_t i = 0; i < tokens.size(); ++i) {
-        add(tokens[i], i + 1 == tokens.size());
-        after_token();
+    while (!tokens.empty()) {
+        std::size_t count = settings_.batch_prompts ? std::min(tokens.size(), batch_.tokens) : 1;
+        if (count < kMinBatch) {
+            count = 1;
+            add(tokens[0], tokens.size() == 1);
+        } else {
+            add_many(tokens.first(count), tokens.size() == count);
+        }
+        tokens = tokens.subspan(count);
+        after_batch();
     }
 }
 
@@ -328,31 +331,36 @@ const std::vector<float>& Engine::scores() const {
 
 int Engine::add(int token, bool with_scores, const SamplingParams* sampling) {
     has_scores_ = false;
-    look_up(token, x_[0]);
+    look_up({&token, 1}, x_[0]);
     if (settings_.use_graph) {
         prepare_graph(position_);
         graph_->launch(stream_.get());
     } else {
         run_layers();
     }
+    return finish(1, with_scores, sampling);
+}
+
+int Engine::finish(std::size_t count, bool with_scores, const SamplingParams* sampling) {
+    const std::size_t next = position_ + count;
     if (with_scores) {
         run("rms_norm", {x_.back(), final_norm_, mlp_.normed}, {settings_.norm_eps});
         multiply(output_layer_, mlp_.normed, scores_on_gpu_);
     }
-    if (settings_.use_graph && position_ + 1 < memory_.plan().max_context) {
+    if (settings_.use_graph && next < memory_.plan().max_context) {
         // While the GPU is busy, so it costs no time. This must come before the copies: the CPU
         // usually waits there until the GPU has finished.
-        prepare_graph(position_ + 1);
+        prepare_graph(next);
     }
     if (with_scores && !settings_.sample_on_gpu) {
         check(cudaMemcpyAsync(scores_.data(), scores_on_gpu_.data, scores_on_gpu_.bytes(),
                               cudaMemcpyDeviceToHost, stream_.get()),
               "copy the scores");
     } else if (sampling != nullptr) {
-        start_choice(*sampling, position_ + 1);
+        start_choice(*sampling, next);
     }
     stream_.wait();
-    ++position_;
+    position_ = next;
     has_scores_ = with_scores;
     scores_are_here_ = with_scores && !settings_.sample_on_gpu;
     return chosen_;
@@ -405,17 +413,21 @@ void Engine::prepare_graph(std::size_t position) {
     graph_position_ = position;
 }
 
-// The embedding table is in CPU memory. Only one row is needed: unpack it here and copy it.
-void Engine::look_up(int token, const Tensor& out) {
-    const auto row = static_cast<std::size_t>(token);
-    const auto* codes = static_cast<const std::uint8_t*>(embedding_[0].data);
-    const auto* scales = static_cast<const __half*>(embedding_[1].data);
-    codes += row * embedding_[0].shape[1];
-    scales += row * embedding_[1].shape[1];
-    for (std::size_t i = 0; i < hidden_size_; ++i) {
-        const int pair = codes[i / 2];
-        const int code = i % 2 == 0 ? pair & 15 : pair >> 4;
-        embedded_[i] = static_cast<float>(code - 8) * __half2float(scales[i / WeightSpec::kGroup]);
+// The embedding table is in CPU memory. Only a few rows are needed: unpack them here and copy
+// them.
+void Engine::look_up(std::span<const int> tokens, const Tensor& out) {
+    float* to = embedded_.data();
+    for (const int token : tokens) {
+        const auto row = static_cast<std::size_t>(token);
+        const auto* codes = static_cast<const std::uint8_t*>(embedding_[0].data);
+        const auto* scales = static_cast<const __half*>(embedding_[1].data);
+        codes += row * embedding_[0].shape[1];
+        scales += row * embedding_[1].shape[1];
+        for (std::size_t i = 0; i < hidden_size_; ++i) {
+            const int pair = codes[i / 2];
+            const int code = i % 2 == 0 ? pair & 15 : pair >> 4;
+            *to++ = static_cast<float>(code - 8) * __half2float(scales[i / WeightSpec::kGroup]);
+        }
     }
     check(cudaMemcpyAsync(out.data, embedded_.data(), out.bytes(), cudaMemcpyHostToDevice,
                           stream_.get()),
