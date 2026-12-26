@@ -1,6 +1,6 @@
 # Step 12: The complete CUDA engine
 
-**Task:** 12, part 1 · **PR:** _link follows_ · **Previous step:** [11, Gated DeltaNet kernels](11-kernels-deltanet.md)
+**Task:** 12, part 1 · **PR:** [#17](https://github.com/skycrane98/llm-inference/pull/17) · **Previous step:** [11, Gated DeltaNet kernels](11-kernels-deltanet.md)
 
 ## In short
 
