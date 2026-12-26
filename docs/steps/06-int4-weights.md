@@ -105,7 +105,7 @@ The tests find all of them.
 
 | Decision | Reason, with the measurement |
 |---|---|
-| Most limits: 0.00005 | 8 times the largest normal difference (0.0000060). The smallest mistake in these parts is 20 times the limit (0.0010, convolution inputs with weights in BF16). |
+| Most limits: 0.00005 | 8 times the largest normal difference (0.0000060). The smallest mistake in these parts is 23 times the limit (0.0012, convolution inputs with weights in BF16). |
 | Attention: 0.0015 | 4 times the normal difference (0.00038) and half of the smallest mistake (0.0029). |
 | Final scores: 0.0012 | Almost 3 times the normal difference (0.00042), and a sixth of the smallest mistake (0.0073). |
 | KV cache in FP16, not BF16 | Both take 2 bytes. BF16 makes the attention error 8 times as large. |
