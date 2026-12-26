@@ -52,7 +52,7 @@ SMALL = {
         "max_position_embeddings": 64,
         "num_attention_heads": 4,
         "num_key_value_heads": 2,
-        "head_dim": 16,
+        "head_dim": 32,
         "rope_parameters": {
             "rope_type": "default",
             "rope_theta": 10000.0,
