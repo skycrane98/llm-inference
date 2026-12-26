@@ -219,13 +219,13 @@ uv run python tools/gpu_lock.py release --task 11
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| DeltaNet tests | 93 passed | not measured |
-| All tests | 464 passed | not measured |
-| Layer 0, 1,074 tokens: memory, largest error | 0.0000030 | not measured |
-| Layer 0, 1,074 tokens: output, worst token | 0.0000040 | not measured |
-| PyTorch against FP64, 32,768 tokens | 0.0000204 | not measured |
+| DeltaNet tests | 93 passed | 93 passed |
+| All tests | 464 passed | 464 passed |
+| Layer 0, 1,074 tokens: memory, largest error | 0.0000030 | 0.0000030 |
+| Layer 0, 1,074 tokens: output, worst token | 0.0000040 | 0.0000040 |
+| PyTorch against FP64, 32,768 tokens | 0.0000204 | 0.0000204 |
 
-The first four numbers come from parts 2 and 3, the last one from part 4. This step has no file for `results/`.
+The first four numbers come from parts 2 and 3, the last one from part 4. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. This step has no file for `results/`.
 
 ## What we learned
 
