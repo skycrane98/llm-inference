@@ -182,14 +182,14 @@ uv run python tools/gpu_lock.py release --task 09
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| Kernel tests | 57 passed | |
-| All tests | 267 passed | |
-| MLP, largest error of the five layers | 0.0000037 | |
-| Scores, error | 0.0000019 | |
-| `int4_matvec`, `up` of layer 1 | 279 µs | |
-| `int4_matvec`, `down` of layer 1 | 918 µs | |
+| Kernel tests | 57 passed | 57 passed |
+| All tests | 267 passed | 267 passed |
+| MLP, largest error of the five layers | 0.0000037 | 0.0000037 |
+| Scores, error | 0.0000019 | 0.0000019 |
+| `int4_matvec`, `up` of layer 1 | 279 µs | 279 µs |
+| `int4_matvec`, `down` of layer 1 | 918 µs | 918 µs |
 
-The numbers come from parts 2 and 4. In the output of each layer, the three lines `int4_matvec` are `gate`, `up` and `down`. This step has no file for `results/`.
+The numbers come from parts 2 and 4. In the output of each layer, the three lines `int4_matvec` are `gate`, `up` and `down`. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. This step has no file for `results/`.
 
 ## What we learned
 
