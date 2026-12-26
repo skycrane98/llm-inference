@@ -1,6 +1,6 @@
 # Step 17: Start all kernels with one call
 
-**Task:** 17 · **PR:** PRLINK · **Previous step:** [15, part 2: the small kernels of attention](15-opt-fusion.md#part-2-the-small-kernels-of-attention)
+**Task:** 17 · **PR:** [#25](https://github.com/skycrane98/llm-inference/pull/25) · **Previous step:** [15, part 2: the small kernels of attention](15-opt-fusion.md#part-2-the-small-kernels-of-attention)
 
 ## In short
 
