@@ -75,7 +75,7 @@ uv run python tools/gpu_lock.py acquire --task 19
 uv run pytest tests/kernels/test_prefill.py tests/runtime/test_engine.py -s
 ```
 
-Expected: all tests pass in about a minute and a half.
+Expected: all tests pass in about two minutes.
 
 ### 2. Measure
 
