@@ -71,38 +71,58 @@ Engine::Engine(ModelMemory& memory, EngineSettings settings)
     }
 
     const std::size_t inner = layers_.at(0).gate_proj.rows();
-    mlp_ = {scratch({1, hidden}), scratch({1, hidden}), scratch({1, hidden}), scratch({inner}),
-            scratch({inner})};
+    const Tensor gate_up = scratch({2 * inner});
+    mlp_ = {.normed = scratch({1, hidden}),
+            .change = scratch({1, hidden}),
+            .after_mixer = scratch({1, hidden}),
+            .gate_up = gate_up,
+            .gate = part(gate_up, 0, {inner}),
+            .up = part(gate_up, inner, {inner})};
 
     for (const Layer& layer : layers_) {
         if (const auto* a = std::get_if<Attention>(&layer.mixer); a && !attention_.projected.data) {
             const std::size_t heads = a->q_proj.rows() / 2 / shape.head_dim;
             const Shape query{heads, shape.head_dim}, key{shape.kv_heads, shape.head_dim};
             const Shape per_token{heads, memory.plan().max_context};
-            attention_ = {scratch({a->q_proj.rows()}),
-                          scratch(query),
-                          scratch(query),
-                          scratch(key),
-                          scratch(key),
-                          scratch(query),
-                          scratch(key),
-                          scratch(query),
-                          scratch(key),
-                          scratch(per_token),
-                          scratch(per_token),
-                          scratch(query),
-                          scratch(query)};
+            const std::size_t queries = a->q_proj.rows(), keys = a->k_proj.rows();
+            const Tensor qkv = scratch({queries + 2 * keys});
+            attention_ = {.qkv = qkv,
+                          .projected = part(qkv, 0, {queries}),
+                          .keys = part(qkv, queries, key),
+                          .values = part(qkv, queries + keys, key),
+                          .queries = scratch(query),
+                          .gate = scratch(query),
+                          .normed_queries = scratch(query),
+                          .normed_keys = scratch(key),
+                          .rotated_queries = scratch(query),
+                          .rotated_keys = scratch(key),
+                          .scores = scratch(per_token),
+                          .shares = scratch(per_token),
+                          .mixed = scratch(query),
+                          .gated = scratch(query)};
         }
         if (const auto* d = std::get_if<DeltaNet>(&layer.mixer); d && !deltanet_.projected.data) {
             const std::size_t channels = shape.conv_channels, heads = shape.value_heads;
             const Shape value{heads, shape.value_dim};
             const std::size_t keys = (channels - heads * shape.value_dim) / 2;
             const Shape key{keys / shape.key_dim, shape.key_dim};
-            deltanet_ = {scratch({channels}), scratch({channels}), scratch({channels}),
-                         scratch(key),        scratch(key),        scratch({heads}),
-                         scratch({heads}),    scratch({heads}),    scratch({heads}),
-                         scratch(value),      scratch(value),      scratch(value),
-                         scratch(value),      scratch(value)};
+            const std::size_t z = heads * shape.value_dim;
+            const Tensor all = scratch({channels + z + 2 * heads});  // in the order of the weights
+            deltanet_ = {.all = all,
+                         .projected = part(all, 0, {channels}),
+                         .z = part(all, channels, value),
+                         .a = part(all, channels + z, {heads}),
+                         .b = part(all, channels + z + heads, {heads}),
+                         .mixed = scratch({channels}),
+                         .active = scratch({channels}),
+                         .queries = scratch(key),
+                         .keys = scratch(key),
+                         .decay = scratch({heads}),
+                         .beta = scratch({heads}),
+                         .remembered = scratch(value),
+                         .found = scratch(value),
+                         .normed = scratch(value),
+                         .gated = scratch(value)};
         }
     }
 
@@ -121,6 +141,23 @@ Engine::Matrix Engine::matrix(const std::string& name) const {
     return {parts[0], parts[1]};
 }
 
+// Matrices that lie directly behind each other (see MemoryPlan), as one matrix with all their rows.
+Engine::Matrix Engine::joined(std::initializer_list<Matrix> matrices) {
+    Matrix all = *matrices.begin();
+    for (auto next = matrices.begin() + 1; next != matrices.end(); ++next) {
+        const auto append = [](Tensor& to, const Tensor& from) {
+            if (static_cast<std::byte*>(to.data) + to.bytes() != from.data ||
+                to.shape[1] != from.shape[1]) {
+                throw std::logic_error("these matrices are not neighbours in memory");
+            }
+            to.shape[0] += from.shape[0];
+        };
+        append(all.codes, next->codes);
+        append(all.scales, next->scales);
+    }
+    return all;
+}
+
 Tensor Engine::small_weight(const std::string& name) const { return memory_.weight(name).at(0); }
 
 Engine::Layer Engine::find_layer(std::size_t index) const {
@@ -129,34 +166,44 @@ Engine::Layer Engine::find_layer(std::size_t index) const {
     const auto mixer = [&]() -> std::variant<Attention, DeltaNet> {
         if (memory_.shape().layers[index] == LayerType::kAttention) {
             const std::string prefix = layer + "self_attn.";
-            return Attention{.q_proj = matrix(prefix + "q_proj.weight"),
+            Attention result{.q_proj = matrix(prefix + "q_proj.weight"),
                              .k_proj = matrix(prefix + "k_proj.weight"),
                              .v_proj = matrix(prefix + "v_proj.weight"),
                              .o_proj = matrix(prefix + "o_proj.weight"),
+                             .qkv = {},
                              .q_norm = small_weight(prefix + "q_norm.weight"),
                              .k_norm = small_weight(prefix + "k_norm.weight"),
                              .keys = state[0],
                              .values = state[1]};
+            result.qkv = joined({result.q_proj, result.k_proj, result.v_proj});
+            return result;
         }
         const std::string prefix = layer + "linear_attn.";
-        return DeltaNet{.in_proj_qkv = matrix(prefix + "in_proj_qkv.weight"),
+        DeltaNet result{.in_proj_qkv = matrix(prefix + "in_proj_qkv.weight"),
                         .in_proj_z = matrix(prefix + "in_proj_z.weight"),
                         .in_proj_a = matrix(prefix + "in_proj_a.weight"),
                         .in_proj_b = matrix(prefix + "in_proj_b.weight"),
                         .out_proj = matrix(prefix + "out_proj.weight"),
+                        .in_proj_all = {},
                         .conv = small_weight(prefix + "conv1d.weight"),
                         .a_log = small_weight(prefix + "A_log"),
                         .dt_bias = small_weight(prefix + "dt_bias"),
                         .norm = small_weight(prefix + "norm.weight"),
                         .memory = state[0],
                         .conv_inputs = state[1]};
+        result.in_proj_all =
+            joined({result.in_proj_qkv, result.in_proj_z, result.in_proj_a, result.in_proj_b});
+        return result;
     };
-    return {.input_norm = small_weight(layer + "input_layernorm.weight"),
-            .mlp_norm = small_weight(layer + "post_attention_layernorm.weight"),
-            .mixer = mixer(),
-            .gate_proj = matrix(layer + "mlp.gate_proj.weight"),
-            .up_proj = matrix(layer + "mlp.up_proj.weight"),
-            .down_proj = matrix(layer + "mlp.down_proj.weight")};
+    Layer result{.input_norm = small_weight(layer + "input_layernorm.weight"),
+                 .mlp_norm = small_weight(layer + "post_attention_layernorm.weight"),
+                 .mixer = mixer(),
+                 .gate_proj = matrix(layer + "mlp.gate_proj.weight"),
+                 .up_proj = matrix(layer + "mlp.up_proj.weight"),
+                 .down_proj = matrix(layer + "mlp.down_proj.weight"),
+                 .gate_up = {}};
+    result.gate_up = joined({result.gate_proj, result.up_proj});
+    return result;
 }
 
 Tensor Engine::scratch(Shape shape) {
@@ -280,10 +327,14 @@ void Engine::look_up(int token, const Tensor& out) {
 Tensor Engine::attention(const Attention& layer, const Tensor& x) {
     const auto& t = attention_;
     const double eps = settings_.norm_eps, position = static_cast<double>(position_);
-    multiply(layer.q_proj, x, t.projected);
+    if (settings_.merge_matrices) {
+        multiply(layer.qkv, x, t.qkv);
+    } else {
+        multiply(layer.q_proj, x, t.projected);
+        multiply(layer.k_proj, x, t.keys);
+        multiply(layer.v_proj, x, t.values);
+    }
     run("split_query_gate", {t.projected, t.queries, t.gate});
-    multiply(layer.k_proj, x, t.keys);
-    multiply(layer.v_proj, x, t.values);
 
     run("rms_norm", {t.queries, layer.q_norm, t.normed_queries}, {eps});
     run("rms_norm", {t.keys, layer.k_norm, t.normed_keys}, {eps});
@@ -305,7 +356,14 @@ Tensor Engine::attention(const Attention& layer, const Tensor& x) {
 
 Tensor Engine::deltanet(const DeltaNet& layer, const Tensor& x) {
     const auto& t = deltanet_;
-    multiply(layer.in_proj_qkv, x, t.projected);
+    if (settings_.merge_matrices) {
+        multiply(layer.in_proj_all, x, t.all);
+    } else {
+        multiply(layer.in_proj_qkv, x, t.projected);
+        multiply(layer.in_proj_z, x, t.z);
+        multiply(layer.in_proj_a, x, t.a);
+        multiply(layer.in_proj_b, x, t.b);
+    }
     run("conv_step", {t.projected, layer.conv, layer.conv_inputs, t.mixed});
     run("silu", {t.mixed, t.active});
     // Query, key and value lie one after the other. Nothing is copied.
@@ -316,9 +374,7 @@ Tensor Engine::deltanet(const DeltaNet& layer, const Tensor& x) {
     run("l2_norm", {query, t.queries},
         {kL2Eps, 1 / std::sqrt(static_cast<double>(t.queries.shape[1]))});
     run("l2_norm", {key, t.keys}, {kL2Eps, 1});
-    multiply(layer.in_proj_b, x, t.b);
     run("sigmoid", {t.b, t.beta});
-    multiply(layer.in_proj_a, x, t.a);
     run("decay_factor", {t.a, layer.a_log, layer.dt_bias, t.decay});
 
     // The order matters: forget, correct, and only then read.
@@ -328,15 +384,18 @@ Tensor Engine::deltanet(const DeltaNet& layer, const Tensor& x) {
     run("state_read", {layer.memory, t.queries, t.found});
 
     run("head_norm", {t.found, layer.norm, t.normed}, {settings_.norm_eps});
-    multiply(layer.in_proj_z, x, t.z);
     run("silu_gate", {t.z, t.normed, t.gated});
     multiply(layer.out_proj, t.gated, mlp_.change);
     return mlp_.change;
 }
 
 Tensor Engine::mlp(const Layer& layer, const Tensor& x) {
-    multiply(layer.gate_proj, x, mlp_.gate);
-    multiply(layer.up_proj, x, mlp_.up);
+    if (settings_.merge_matrices) {
+        multiply(layer.gate_up, x, mlp_.gate_up);
+    } else {
+        multiply(layer.gate_proj, x, mlp_.gate);
+        multiply(layer.up_proj, x, mlp_.up);
+    }
     run("silu_gate", {mlp_.gate, mlp_.up, mlp_.up});  // in place: `up` is not needed again
     multiply(layer.down_proj, mlp_.up, mlp_.change);
     return mlp_.change;

@@ -22,6 +22,8 @@ struct EngineSettings {
     std::vector<float> rope_frequencies;
     // Kernel name -> variant. All kernels that are not listed use "simple".
     std::unordered_map<std::string, std::string> kernel_variants;
+    // Multiply all matrices of a layer that have the same input with one kernel.
+    bool merge_matrices = false;
 };
 
 enum class StopReason { kMaxTokens, kStopToken, kCallback, kContextFull };
@@ -71,11 +73,13 @@ class Engine {
     };
     struct Attention {
         Matrix q_proj, k_proj, v_proj, o_proj;
+        Matrix qkv;  // the first three as one matrix
         Tensor q_norm, k_norm;
         Tensor keys, values;  // the KV cache
     };
     struct DeltaNet {
         Matrix in_proj_qkv, in_proj_z, in_proj_a, in_proj_b, out_proj;
+        Matrix in_proj_all;  // the first four as one matrix
         Tensor conv, a_log, dt_bias, norm;
         Tensor memory, conv_inputs;  // the state
     };
@@ -83,9 +87,11 @@ class Engine {
         Tensor input_norm, mlp_norm;
         std::variant<Attention, DeltaNet> mixer;
         Matrix gate_proj, up_proj, down_proj;
+        Matrix gate_up;  // the first two as one matrix
     };
 
     Matrix matrix(const std::string& name) const;
+    static Matrix joined(std::initializer_list<Matrix> matrices);
     Tensor small_weight(const std::string& name) const;
     Layer find_layer(std::size_t index) const;
 
@@ -127,15 +133,17 @@ class Engine {
     // Results within a layer. Every layer overwrites those of the layer before it.
     struct {
         Tensor normed, change, after_mixer;
-        Tensor gate, up;
+        Tensor gate_up, gate, up;  // the first one is the other two together
     } mlp_;
     struct {
-        Tensor projected, queries, gate, keys, values, normed_queries, normed_keys;
+        Tensor qkv, projected, keys, values;  // the first one is the other three together
+        Tensor queries, gate, normed_queries, normed_keys;
         Tensor rotated_queries, rotated_keys, scores, shares, mixed, gated;
     } attention_;
     struct {
-        Tensor projected, mixed, active, queries, keys, a, b, decay, beta;
-        Tensor remembered, found, normed, z, gated;
+        Tensor all, projected, z, a, b;  // the first one is the other four together
+        Tensor mixed, active, queries, keys, decay, beta;
+        Tensor remembered, found, normed, gated;
     } deltanet_;
     Tensor scores_on_gpu_;
 

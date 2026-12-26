@@ -19,15 +19,17 @@ from collections import defaultdict
 from pathlib import Path
 
 from llm_inference.bench.machine import gpu_is_locked
-from llm_inference.cuda import NEWEST_VARIANT, CudaEngine
+from llm_inference.cuda import KERNEL_VARIANTS, NEWEST_VARIANT, CudaEngine
 from llm_inference.model.config import FULL_ATTENTION, load_config
 from llm_inference.model.weights import OUTPUT_LAYER, expected_shapes
 from llm_inference.reference.golden import MODEL
 
 PROMPT_TOKENS = 128
 GENERATED_TOKENS = 32
-DELTANET_MATRICES = ["in_proj_qkv", "in_proj_b", "in_proj_a", "in_proj_z", "out_proj"]
+DELTANET_MATRICES = ["in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"]
 MLP_MATRICES = ["gate", "up", "down"]
+# With merged matrices, these belong to the matrix before them.
+FOLLOWERS = tuple(f"{n}.weight" for n in ("k_proj", "v_proj", "_z", "_a", "_b", "up_proj"))
 BYTES_PER_WEIGHT = 0.5 + 2 / 32  # a 4-bit code, and one FP16 scale for 32 weights
 
 
@@ -47,7 +49,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as temporary:
         folder = args.keep or Path(temporary)
         folder.mkdir(parents=True, exist_ok=True)
-        report(profile(folder / "engine", args.variant))
+        report(profile(folder / "engine", args.variant), args.variant)
 
 
 def generate(variant: str) -> None:
@@ -84,8 +86,9 @@ def profile(target: Path, variant: str) -> Path:
     return database
 
 
-def matrices_of_one_token() -> list[tuple[int, int]]:
+def matrices_of_one_token(variant: str) -> list[tuple[int, int]]:
     """Rows and columns of every matrix, in the order in which engine.cpp multiplies them."""
+    merge = KERNEL_VARIANTS[variant].merge_matrices
     config = load_config(Path(os.environ["ENGINE_MODELS_DIR"]) / MODEL)
     shapes = expected_shapes(config)
     mixers = {
@@ -96,14 +99,22 @@ def matrices_of_one_token() -> list[tuple[int, int]]:
     for layer, kind in enumerate(config.layer_types):
         for name in mixers[kind == FULL_ATTENTION] + [f"mlp.{m}_proj" for m in MLP_MATRICES]:
             names.append(f"layers.{layer}.{name}.weight")
-    return [shapes[name] for name in [*names, OUTPUT_LAYER]]
+    matrices = []
+    for name in names:
+        # In every layer, all matrices except o_proj, out_proj and down_proj can be merged with
+        # their neighbours: they have the same input.
+        if merge and matrices and name.endswith(FOLLOWERS):
+            matrices[-1] = (matrices[-1][0] + shapes[name][0], matrices[-1][1])
+        else:
+            matrices.append(shapes[name])
+    return [*matrices, shapes[OUTPUT_LAYER]]
 
 
 def gb_per_s(shape: tuple[int, int], nanoseconds: float) -> str:
     return f"{math.prod(shape) * BYTES_PER_WEIGHT / nanoseconds:.1f} GB/s"
 
 
-def report(database: Path) -> None:
+def report(database: Path, variant: str) -> None:
     connection = sqlite3.connect(database)
     kernels = connection.execute(
         "SELECT k.start, k.end, s.value, r.end - r.start "
@@ -114,7 +125,7 @@ def report(database: Path) -> None:
     connection.close()
 
     # A generated token ends with its last matrix, the output layer. So count matrices from the end.
-    matrices = matrices_of_one_token()
+    matrices = matrices_of_one_token(variant)
     products = [i for i, kernel in enumerate(kernels) if "int4_matvec" in kernel[2]]
     # Prompt tokens except the last one skip the output layer.
     expected = (PROMPT_TOKENS + GENERATED_TOKENS) * len(matrices) - (PROMPT_TOKENS - 1)

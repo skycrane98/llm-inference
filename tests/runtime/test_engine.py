@@ -44,7 +44,7 @@ RANDOM = SamplingParams(temperature=1.5, top_k=40, top_p=0.95, seed=3, ignore_st
 SCORE_LIMIT = 0.005
 
 
-KERNEL_VARIANTS = ["simple", "int4-split", "int4-wide", "rms-norm"]
+KERNEL_VARIANTS = ["simple", "int4-split", "int4-wide", "rms-norm", "merged-matrices"]
 
 
 def calculate(engine, prompt: list[int], count: int) -> golden.Outputs:

@@ -25,15 +25,26 @@ from llm_inference.model.config import ModelConfig, load_config
 from llm_inference.model.tokenizer import ChatTokenizer
 from llm_inference.runtime import load_int4
 
-# Every optimization adds an entry, so that each step can be measured again. An entry lists the
-# kernels that are not "simple".
-KERNEL_VARIANTS: dict[str, dict[str, str]] = {
-    "simple": {},
-    "int4-split": {"int4_matvec": "split"},
-    "int4-wide": {"int4_matvec": "wide"},
-    "rms-norm": {"int4_matvec": "wide", "rms_norm": "parallel"},
+
+@dataclass(frozen=True)
+class Variant:
+    """One version of the engine."""
+
+    kernels: dict[str, str]  # kernel name -> variant, for all kernels that are not "simple"
+    merge_matrices: bool = False  # one kernel for all matrices with the same input
+
+
+_FAST_KERNELS = {"int4_matvec": "wide", "rms_norm": "parallel"}
+
+# Every optimization adds an entry, so that each step can be measured again.
+KERNEL_VARIANTS = {
+    "simple": Variant({}),
+    "int4-split": Variant({"int4_matvec": "split"}),
+    "int4-wide": Variant({"int4_matvec": "wide"}),
+    "rms-norm": Variant(_FAST_KERNELS),
+    "merged-matrices": Variant(_FAST_KERNELS, merge_matrices=True),
 }
-NEWEST_VARIANT = "rms-norm"
+NEWEST_VARIANT = "merged-matrices"
 
 
 def rope_frequencies(config: ModelConfig) -> list[float]:
@@ -69,11 +80,13 @@ class CudaEngine:
         self._max_context = max_context
         self._memory = None
         self._memory = load_int4(model_dir, max_context)
+        variant = KERNEL_VARIANTS[self.kernel_variant]
         self._engine = _native.Engine(
             self._memory,
             config.rms_norm_eps,
             rope_frequencies(config),
-            KERNEL_VARIANTS[self.kernel_variant],
+            variant.kernels,
+            variant.merge_matrices,
         )
         self._stats = EngineStats()
 
