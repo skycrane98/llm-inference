@@ -75,7 +75,11 @@ KERNEL_VARIANTS["batched-prompt-fp32"] = replace(
 KERNEL_VARIANTS["batched-prompt"] = replace(
     KERNEL_VARIANTS["batched-prompt-fp32"], round_prompt_inputs=True
 )
-NEWEST_VARIANT = "batched-prompt"
+KERNEL_VARIANTS["tiled-attention"] = replace(
+    KERNEL_VARIANTS["batched-prompt"],
+    kernels=KERNEL_VARIANTS["batched-prompt"].kernels | {"attention_batch": "tiles"},
+)
+NEWEST_VARIANT = "tiled-attention"
 
 
 def rope_frequencies(config: ModelConfig) -> list[float]:

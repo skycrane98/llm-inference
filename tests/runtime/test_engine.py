@@ -62,7 +62,23 @@ KERNEL_VARIANTS = [
     "gpu-sampling",
     "batched-prompt-fp32",
     "batched-prompt",
+    "tiled-attention",
 ]
+
+
+# The versions that round the inputs of a prompt's matrices to INT8.
+ROUNDED_VARIANTS = ["batched-prompt", "tiled-attention"]
+
+
+@pytest.fixture
+def tiles_without_rounding(monkeypatch) -> str:
+    """The newest attention for prompts in FP32. Rounding would hide small mistakes in it."""
+    from llm_inference import cuda
+
+    name = "tiled-attention-fp32"
+    exact = dataclasses.replace(cuda.KERNEL_VARIANTS["tiled-attention"], round_prompt_inputs=False)
+    monkeypatch.setitem(cuda.KERNEL_VARIANTS, name, exact)
+    return name
 
 
 def calculate(engine, prompt: list[int], count: int) -> golden.Outputs:
@@ -164,7 +180,7 @@ def test_small_model_equals_pytorch(small_model, variant):
     ours = calculate(engine, PROMPT, 8)  # adds one token at a time
     check_scores(ours, expected, f"small model, {variant}")
     assert ours.generated == expected.generated
-    if variant == "batched-prompt-fp32":  # "batched-prompt" rounds, and has a test of its own
+    if variant == "batched-prompt-fp32":  # the others round, and have a test of their own
         engine.reset()
         engine.prefill(PROMPT)
         error = relative_error(engine.logits(), expected.tensors["prompt_scores"][-1].numpy())
@@ -173,9 +189,13 @@ def test_small_model_equals_pytorch(small_model, variant):
         assert generate(engine, 8) == expected.generated
 
 
-@pytest.mark.parametrize("variant", ["graph", "gpu-sampling", "batched-prompt-fp32"])
+@pytest.mark.parametrize(
+    "variant", ["graph", "gpu-sampling", "batched-prompt-fp32", "tiled-attention-fp32"]
+)
 @pytest.mark.parametrize("tokens", [12, 1100])  # 1100: more than fit into one batch
-def test_a_prompt_at_once_equals_one_token_at_a_time(small_model, variant, tokens):
+def test_a_prompt_at_once_equals_one_token_at_a_time(
+    small_model, tiles_without_rounding, variant, tokens
+):
     from llm_inference.cuda import CudaEngine
 
     prompt = [i * i % VOCABULARY for i in range(tokens)]
@@ -191,19 +211,20 @@ def test_a_prompt_at_once_equals_one_token_at_a_time(small_model, variant, token
         for start, end in zip([0, *ends], ends, strict=False):
             engine.prefill(prompt[start:end])
         assert engine.snapshot().position == tokens
-        if variant == "batched-prompt-fp32":
+        if variant.endswith("fp32"):
             assert relative_error(engine.logits(), expected) <= SCORE_LIMIT
         else:  # exactly the same kernels
             assert np.array_equal(engine.logits(), expected)
         assert generate(engine, 8) == reply
 
 
-def test_rounded_prompts_do_not_depend_on_the_batches(small_model):
+@pytest.mark.parametrize("variant", ROUNDED_VARIANTS)
+def test_rounded_prompts_do_not_depend_on_the_batches(small_model, variant):
     """Batches of other sizes, and at other positions, calculate the same for each token."""
     from llm_inference.cuda import CudaEngine
 
     prompt = [i * i % VOCABULARY for i in range(1100)]
-    engine = CudaEngine("batched-prompt")
+    engine = CudaEngine(variant)
     engine.load(small_model, max_context=1200)
     results = []
     for ends in ([1100], [130, 1100], [10, 21, 400, 1090, 1100]):
@@ -216,7 +237,8 @@ def test_rounded_prompts_do_not_depend_on_the_batches(small_model):
         assert reply == results[0][1]
 
 
-def test_rounded_prompts_equal_pytorch_with_the_same_rounding(small_model, monkeypatch):
+@pytest.mark.parametrize("variant", ROUNDED_VARIANTS)
+def test_rounded_prompts_equal_pytorch_with_the_same_rounding(small_model, monkeypatch, variant):
     """The matrix inputs are rounded to INT8 in PyTorch, too.
 
     In a model this small, one input that is rounded up instead of down can change the scores by
@@ -236,7 +258,7 @@ def test_rounded_prompts_equal_pytorch_with_the_same_rounding(small_model, monke
         return multiply(matrix, x)
 
     monkeypatch.setattr(Int4Matrix, "multiply", rounded_multiply)
-    engine = CudaEngine("batched-prompt")
+    engine = CudaEngine(variant)
     engine.load(small_model, max_context=20)
     errors = []
     for seed in range(21):
@@ -555,7 +577,7 @@ def test_the_27b_calculates_the_saved_scores(models_dir):
 
 
 @pytest.mark.model
-def test_the_27b_with_a_prompt_in_batches(models_dir):
+def test_the_27b_with_a_prompt_in_batches(models_dir, tiles_without_rounding):
     from llm_inference.cuda import CudaEngine
 
     target, summary = golden.outputs_path(models_dir), golden.summary_path()
@@ -564,7 +586,8 @@ def test_the_27b_with_a_prompt_in_batches(models_dir):
     saved, info = golden.load(target, summary)
     long_prompt = (saved.prompt * 18)[:1100]  # more than two batches
     long_scores = None
-    limits = {"batched-prompt-fp32": SCORE_LIMIT, "batched-prompt": ROUNDED_SCORE_LIMIT}
+    limits = dict.fromkeys(["batched-prompt-fp32", tiles_without_rounding], SCORE_LIMIT)
+    limits |= dict.fromkeys(ROUNDED_VARIANTS, ROUNDED_SCORE_LIMIT)
     for variant, limit in limits.items():
         gc.collect()
         torch.cuda.empty_cache()
@@ -587,6 +610,6 @@ def test_the_27b_with_a_prompt_in_batches(models_dir):
         error = relative_error(engine.logits(), long_scores)
         print(f"\n27B, {variant}, 1,100 tokens: error {error:.7f}", end="")
         assert engine.logits().argmax() == long_scores.argmax()
-        if variant == "batched-prompt-fp32":  # rounding has no limit here: see the guide of step 19
+        if variant not in ROUNDED_VARIANTS:  # rounding has no limit here: see the guide of step 19
             assert error <= limit
         del engine

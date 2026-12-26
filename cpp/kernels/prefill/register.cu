@@ -79,6 +79,15 @@ void register_prefill(KernelRegistry& registry) {
                    {"out", DType::kF32, kOut}},
                   {"position"},
                   attention_batch_simple});
+    registry.add({"attention_batch",
+                  "tiles",
+                  {{"queries", DType::kF32, kIn},
+                   {"key_cache", DType::kF16, kIn},
+                   {"value_cache", DType::kF16, kIn},
+                   {"projected", DType::kF32, kIn},
+                   {"out", DType::kF32, kOut}},
+                  {"position"},
+                  attention_batch_tiles});
 }
 
 }  // namespace llm
