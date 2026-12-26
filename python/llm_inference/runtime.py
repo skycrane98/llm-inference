@@ -22,8 +22,8 @@ BF16 = _native.WeightFormat.BF16
 INT4 = _native.WeightFormat.INT4
 
 # Results that live only while some tokens are calculated. Most of it is for batches of 512 prompt
-# tokens: 163 MiB for the 27B. With the longest context, about 211 MiB are used in total. 256 MiB are
-# 1% of the GPU memory.
+# tokens: 163 MiB for the 27B. With the longest context, about 211 MiB are used in total. All of it
+# is 1% of the GPU memory.
 SCRATCH_BYTES = 256 << 20
 
 
