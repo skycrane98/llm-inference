@@ -8,9 +8,9 @@ Matrices that are multiplied with the same input now share one kernel. A token n
 
 ## The problem
 
-After [step 14](14-opt-int4-gemv.md), all matrices of a token take 24.7 ms. Reading their weights at the measured memory speed would take only 16.6 ms. The difference is 8 ms for 497 kernels, or 16 µs for each. A kernel needs some time until all its threads work, and at the end the GPU waits for the last ones. Between two kernels, there is another gap of 3 µs.
+After [step 14](14-opt-int4-gemv.md), all matrices of a token take 24.7 ms. Reading their weights at the measured memory speed would take only 16.6 ms. The difference is 8 ms for 497 kernels, or 16 µs for each on average. A kernel needs some time until all its threads work, and at the end the GPU waits for the last ones. Between two kernels, there is another gap of 3 µs.
 
-These costs hardly depend on the size of the matrix. So fewer and larger kernels should be better.
+So fewer and larger kernels should be better.
 
 llama.cpp does exactly that. We recorded one of its tokens with the same profiler as ours: it needs only 805 kernels. Its largest kernels handle several matrices at once.
 
@@ -107,13 +107,16 @@ uv run python tools/gpu_lock.py release --task 15
 
 The error of the final scores is 0.0000165, the same as before, and all 32 generated tokens are the same as the saved ones.
 
-**Prediction:** 31 ms per token, or 32 tokens per second. We expected to save 20 µs for each of the 240 kernels. It was about 10 µs.
+**Prediction:** 32 tokens per second. We expected to save 20 µs for each of the 240 kernels, the average cost of a kernel. In the profile, it was only 10 µs. The likely reason: small matrices cost less than the average. From the table in [step 14](14-opt-int4-gemv.md), we can calculate the time beyond reading the weights. It is about 3 µs for a matrix with 48 rows, 7 µs for 1,024 rows, and 14 µs for 17,408 rows. More than half of the kernels that we saved were of the two small sizes.
+
+The benchmark improved more than the profile, by 3.4 instead of 2.5 ms per token. The GPU's clock was also 4% higher there. We did not measure how much of the gain comes from that.
 
 ## What we learned
 
 - **A better memory layout can make code simpler.** We first planned a new kernel that handles several matrices. With the right order in memory, the old one was enough.
-- **The GPU's clock depends on the kind of load.** With the new memory layout, the older version `rms-norm` became slower: 20 instead of 28 tokens per second, at 1,134 MHz. It does the same work as before, but its matrix products now start in another order. The driver reported its power limit again, at only 83 W. We measured it three times with the same result, but cannot explain it. So the numbers of step 14 belong to the code of step 14.
-- **It is not the waiting CPU.** Our CPU thread checks all the time whether the GPU is finished. We suspected that this takes power away from the GPU, and tested a version in which it sleeps. The GPU's clock and speed stayed the same.
+- **An average can mislead.** The cost of a kernel grows with the size of its matrix. We should have added up the costs of exactly those kernels that disappear.
+- **The order of the kernels can change the GPU's clock.** In a first version of this step, the older version `rms-norm` also started its matrix products in a new order, several directly after each other. It did the same work, but reached only 20 tokens per second, at 1,134 MHz. With the old order, it is as fast as in step 14: [28.02 tokens per second](../../results/15-cuda-Qwen3.8-27B-INT4-int4-128-20261226-123622.json). We do not know why the order has this effect. We did not keep the result files of the slow version.
+- **It is not the waiting CPU.** Our CPU thread checks all the time whether the GPU is finished. We suspected that this takes power away from the GPU, and tested a version in which it sleeps. In three short runs each, both reached 28 to 29 tokens per second at the same clock. We did not keep these files either.
 
 ## Check your understanding
 

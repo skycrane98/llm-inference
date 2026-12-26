@@ -26,7 +26,7 @@ from llm_inference.reference.golden import MODEL
 
 PROMPT_TOKENS = 128
 GENERATED_TOKENS = 32
-DELTANET_MATRICES = ["in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"]
+DELTANET_MATRICES = ["in_proj_qkv", "in_proj_b", "in_proj_a", "in_proj_z", "out_proj"]
 MLP_MATRICES = ["gate", "up", "down"]
 # With merged matrices, these belong to the matrix before them.
 FOLLOWERS = tuple(f"{n}.weight" for n in ("k_proj", "v_proj", "_z", "_a", "_b", "up_proj"))

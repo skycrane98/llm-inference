@@ -331,10 +331,12 @@ Tensor Engine::attention(const Attention& layer, const Tensor& x) {
         multiply(layer.qkv, x, t.qkv);
     } else {
         multiply(layer.q_proj, x, t.projected);
+    }
+    run("split_query_gate", {t.projected, t.queries, t.gate});
+    if (!settings_.merge_matrices) {
         multiply(layer.k_proj, x, t.keys);
         multiply(layer.v_proj, x, t.values);
     }
-    run("split_query_gate", {t.projected, t.queries, t.gate});
 
     run("rms_norm", {t.queries, layer.q_norm, t.normed_queries}, {eps});
     run("rms_norm", {t.keys, layer.k_norm, t.normed_keys}, {eps});
@@ -359,10 +361,8 @@ Tensor Engine::deltanet(const DeltaNet& layer, const Tensor& x) {
     if (settings_.merge_matrices) {
         multiply(layer.in_proj_all, x, t.all);
     } else {
+        // Each of the other three follows directly before its result is needed.
         multiply(layer.in_proj_qkv, x, t.projected);
-        multiply(layer.in_proj_z, x, t.z);
-        multiply(layer.in_proj_a, x, t.a);
-        multiply(layer.in_proj_b, x, t.b);
     }
     run("conv_step", {t.projected, layer.conv, layer.conv_inputs, t.mixed});
     run("silu", {t.mixed, t.active});
@@ -374,7 +374,13 @@ Tensor Engine::deltanet(const DeltaNet& layer, const Tensor& x) {
     run("l2_norm", {query, t.queries},
         {kL2Eps, 1 / std::sqrt(static_cast<double>(t.queries.shape[1]))});
     run("l2_norm", {key, t.keys}, {kL2Eps, 1});
+    if (!settings_.merge_matrices) {
+        multiply(layer.in_proj_b, x, t.b);
+    }
     run("sigmoid", {t.b, t.beta});
+    if (!settings_.merge_matrices) {
+        multiply(layer.in_proj_a, x, t.a);
+    }
     run("decay_factor", {t.a, layer.a_log, layer.dt_bias, t.decay});
 
     // The order matters: forget, correct, and only then read.
@@ -384,6 +390,9 @@ Tensor Engine::deltanet(const DeltaNet& layer, const Tensor& x) {
     run("state_read", {layer.memory, t.queries, t.found});
 
     run("head_norm", {t.found, layer.norm, t.normed}, {settings_.norm_eps});
+    if (!settings_.merge_matrices) {
+        multiply(layer.in_proj_z, x, t.z);
+    }
     run("silu_gate", {t.z, t.normed, t.gated});
     multiply(layer.out_proj, t.gated, mlp_.change);
     return mlp_.change;
