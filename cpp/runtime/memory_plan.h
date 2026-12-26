@@ -42,10 +42,19 @@ struct WeightSpec {
     std::vector<std::size_t> scales_shape() const { return {shape[0], shape[1] / kGroup}; }
 };
 
+// Where a weight begins, within GPU or CPU weights. BF16 weights have only the first part.
+struct WeightPlace {
+    std::size_t codes = 0;
+    std::size_t scales = 0;
+};
+
 // Where every byte goes. It is calculated completely before anything is allocated.
 struct MemoryPlan {
     std::size_t max_context = 0;
-    std::vector<std::size_t> weight_offsets;  // one per weight, within GPU or CPU weights
+    // One per weight. INT4 matrices that follow each other and have the same number of columns lie
+    // directly behind each other: first the codes of all of them, then their scales. Together they
+    // look like one matrix with more rows, so one kernel can multiply all of them.
+    std::vector<WeightPlace> weight_places;
 
     std::size_t gpu_weights = 0;
     std::size_t kv_cache = 0;

@@ -104,11 +104,11 @@ void bind_engine(nb::module_& m) {
             "__init__",
             [](llm::Engine* self, llm::ModelMemory& memory, double norm_eps,
                std::vector<float> rope_frequencies,
-               std::unordered_map<std::string, std::string> kernel_variants) {
-                new (self) llm::Engine(
-                    memory, {norm_eps, std::move(rope_frequencies), std::move(kernel_variants)});
+               std::unordered_map<std::string, std::string> kernel_variants, bool merge_matrices) {
+                new (self) llm::Engine(memory, {norm_eps, std::move(rope_frequencies),
+                                                std::move(kernel_variants), merge_matrices});
             },
-            "memory"_a, "norm_eps"_a, "rope_frequencies"_a, "kernel_variants"_a,
+            "memory"_a, "norm_eps"_a, "rope_frequencies"_a, "kernel_variants"_a, "merge_matrices"_a,
             nb::keep_alive<1, 2>())  // the memory lives as long as the engine
         .def("reset", &llm::Engine::reset)
         .def("prefill", &prefill, "tokens"_a)

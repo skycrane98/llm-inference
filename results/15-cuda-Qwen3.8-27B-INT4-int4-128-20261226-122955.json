@@ -1,0 +1,109 @@
+{
+  "origin": {
+    "task": "15",
+    "time": "2026-12-26T12:29:55-08:00"
+  },
+  "machine": {
+    "gpu": "NVIDIA GeForce RTX 5090 Laptop GPU",
+    "driver": "610.62",
+    "cuda": "13.3",
+    "theoretical_gb_per_s": 896.064,
+    "power_limit_w": 175.0,
+    "power_mode": "Turbo",
+    "ac_power": true
+  },
+  "workload": {
+    "backend": "cuda",
+    "kernel_variant": "merged-matrices",
+    "model": "Qwen3.8-27B-INT4",
+    "model_revision": null,
+    "weight_format": "int4",
+    "prompt_set": "prose",
+    "prompt_tokens": 128,
+    "generated_tokens": 256,
+    "context_tokens": 384,
+    "temperature": 0.0
+  },
+  "runs": [
+    {
+      "prompt_tokens_per_s": 31.987942145094657,
+      "decode_tokens_per_s": 31.027939641498115,
+      "first_token_s": 4.034022600040771,
+      "energy_j": 1541.052
+    },
+    {
+      "prompt_tokens_per_s": 32.93403305467471,
+      "decode_tokens_per_s": 30.598059267937685,
+      "first_token_s": 3.918218999984674,
+      "energy_j": 1541.508
+    },
+    {
+      "prompt_tokens_per_s": 32.440461172405215,
+      "decode_tokens_per_s": 30.938297035150153,
+      "first_token_s": 3.9776273000170477,
+      "energy_j": 1548.388
+    },
+    {
+      "prompt_tokens_per_s": 32.69549113121651,
+      "decode_tokens_per_s": 30.8481754027717,
+      "first_token_s": 3.946684699971229,
+      "energy_j": 1565.678
+    },
+    {
+      "prompt_tokens_per_s": 32.62155978259393,
+      "decode_tokens_per_s": 31.09214474100683,
+      "first_token_s": 3.955340399988927,
+      "energy_j": 1554.469
+    }
+  ],
+  "prompt_tokens_per_s": {
+    "median": 32.62155978259393,
+    "min": 31.987942145094657,
+    "max": 32.93403305467471
+  },
+  "decode_tokens_per_s": {
+    "median": 30.938297035150153,
+    "min": 30.598059267937685,
+    "max": 31.09214474100683
+  },
+  "first_token_s": {
+    "median": 3.955340399988927,
+    "min": 3.918218999984674,
+    "max": 4.034022600040771
+  },
+  "joules_per_token": {
+    "median": 6.048390625,
+    "min": 6.019734375,
+    "max": 6.1159296875
+  },
+  "bandwidth_use": {
+    "bytes_per_token": 14736455680.0,
+    "measured_gb_per_s": 869.8484722549641,
+    "of_measured": 0.5241382351241622,
+    "of_theoretical": 0.5088038835096217
+  },
+  "conditions": {
+    "gpu_clock_mhz": {
+      "mean": 1806.298155737705,
+      "min": 1672.0,
+      "max": 1867.0
+    },
+    "memory_clock_mhz": {
+      "mean": 14101.0,
+      "min": 14101.0,
+      "max": 14101.0
+    },
+    "temperature_c": {
+      "mean": 57.52663934426229,
+      "min": 54.0,
+      "max": 59.0
+    },
+    "power_w": {
+      "mean": 126.51959426229507,
+      "min": 115.876,
+      "max": 132.085
+    }
+  },
+  "kind": "engine",
+  "schema_version": 1
+}

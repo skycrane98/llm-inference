@@ -18,18 +18,20 @@ std::size_t count(const std::vector<std::size_t>& shape) {
     return n;
 }
 
-std::size_t weight_bytes(const WeightSpec& weight) {
+void check_weight(const WeightSpec& weight) {
     if (weight.shape.empty() || count(weight.shape) == 0) {
         throw std::invalid_argument(weight.name + ": a weight needs at least one element");
     }
-    if (weight.format == WeightFormat::kBF16) {
-        return align_up(count(weight.shape) * 2);
-    }
-    if (weight.shape.size() != 2 || weight.shape[1] % WeightSpec::kGroup != 0) {
+    if (weight.format == WeightFormat::kInt4 &&
+        (weight.shape.size() != 2 || weight.shape[1] % WeightSpec::kGroup != 0)) {
         throw std::invalid_argument(weight.name +
                                     ": INT4 needs a matrix with a multiple of 32 columns");
     }
-    return align_up(count(weight.codes_shape())) + align_up(count(weight.scales_shape()) * 2);
+}
+
+bool can_be_one_matrix(const WeightSpec& a, const WeightSpec& b) {
+    return a.format == WeightFormat::kInt4 && b.format == WeightFormat::kInt4 &&
+           a.on_gpu == b.on_gpu && a.shape[1] == b.shape[1];
 }
 
 // The largest context that fits, or 0 if even one token does not.
@@ -66,10 +68,29 @@ MemoryPlan plan_memory(const ModelShape& shape, const std::vector<WeightSpec>& w
     }
     MemoryPlan plan;
     plan.max_context = max_context;
-    for (const WeightSpec& weight : weights) {
-        std::size_t& end = weight.on_gpu ? plan.gpu_weights : plan.cpu_weights;
-        plan.weight_offsets.push_back(end);
-        end += weight_bytes(weight);
+    std::ranges::for_each(weights, check_weight);
+    plan.weight_places.resize(weights.size());
+    for (std::size_t first = 0, next = 0; first < weights.size(); first = next) {
+        next = first + 1;
+        while (next < weights.size() && can_be_one_matrix(weights[first], weights[next])) {
+            ++next;
+        }
+        std::size_t& end = weights[first].on_gpu ? plan.gpu_weights : plan.cpu_weights;
+        if (weights[first].format == WeightFormat::kBF16) {
+            plan.weight_places[first].codes = end;
+            end += align_up(count(weights[first].shape) * 2);
+            continue;
+        }
+        for (std::size_t i = first; i < next; ++i) {
+            plan.weight_places[i].codes = end;
+            end += count(weights[i].codes_shape());
+        }
+        end = align_up(end);
+        for (std::size_t i = first; i < next; ++i) {
+            plan.weight_places[i].scales = end;
+            end += count(weights[i].scales_shape()) * 2;  // FP16
+        }
+        end = align_up(end);
     }
     const std::size_t attention_layers = shape.layer_count(LayerType::kAttention);
     const std::size_t deltanet_layers = shape.layer_count(LayerType::kDeltaNet);

@@ -15,13 +15,12 @@ std::string to_text(const Tensor& tensor) {
     return text + "]";
 }
 
-std::vector<Tensor> parts_at(const WeightSpec& spec, std::byte* start) {
+std::vector<Tensor> parts_at(const WeightSpec& spec, std::byte* start, const WeightPlace& place) {
     if (spec.format == WeightFormat::kBF16) {
-        return {{start, DType::kBF16, spec.shape}};
+        return {{start + place.codes, DType::kBF16, spec.shape}};
     }
-    Tensor codes{start, DType::kU8, spec.codes_shape()};
-    Tensor scales{start + align_up(codes.bytes()), DType::kF16, spec.scales_shape()};
-    return {codes, scales};
+    return {{start + place.codes, DType::kU8, spec.codes_shape()},
+            {start + place.scales, DType::kF16, spec.scales_shape()}};
 }
 
 constexpr cudaMemcpyKind kCpuToGpu = cudaMemcpyHostToDevice;
@@ -68,7 +67,7 @@ ModelMemory::ModelMemory(ModelShape shape, std::vector<WeightSpec> weights, std:
     for (std::size_t i = 0; i < weights.size(); ++i) {
         const WeightSpec& spec = weights[i];
         std::byte* base = spec.on_gpu ? gpu_weights_.data() : cpu_weights_.get();
-        Weight weight{parts_at(spec, base + plan_.weight_offsets[i]), spec.on_gpu, false};
+        Weight weight{parts_at(spec, base, plan_.weight_places[i]), spec.on_gpu, false};
         if (!weights_.emplace(spec.name, std::move(weight)).second) {
             throw std::invalid_argument(spec.name + " is listed twice");
         }
