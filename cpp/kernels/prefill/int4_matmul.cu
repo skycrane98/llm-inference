@@ -37,7 +37,7 @@ __global__ void int4_matmul_kernel(const float* x, const uint4* codes, const __h
                                    float* out, std::size_t tokens, std::size_t rows,
                                    std::size_t columns) {
     // Tokens of one part are neighbours, so that a thread can load 4 of them at once.
-    __shared__ float inputs[kGroup][kTileTokens];
+    __shared__ __align__(16) float inputs[kGroup][kTileTokens];
 
     const std::size_t row_tiles = (rows + kTileRows - 1) / kTileRows;
     const std::size_t first_token = blockIdx.x / row_tiles * kTileTokens;

@@ -161,12 +161,19 @@ def test_small_model_equals_pytorch(small_model, variant):
     engine.load(small_model, max_context=20)
     # 12 + 8 tokens fill the context completely.
     expected = golden.calculate(pytorch_model(small_model), PROMPT, 8)
-    ours = calculate(engine, PROMPT, 8)
+    ours = calculate(engine, PROMPT, 8)  # adds one token at a time
     check_scores(ours, expected, f"small model, {variant}")
     assert ours.generated == expected.generated
+    if variant == "batched-prompt-fp32":  # "batched-prompt" rounds, and has a test of its own
+        engine.reset()
+        engine.prefill(PROMPT)
+        error = relative_error(engine.logits(), expected.tensors["prompt_scores"][-1].numpy())
+        print(f"\nprompt at once: error of the scores {error:.7f}, limit {SCORE_LIMIT}", end="")
+        assert error <= SCORE_LIMIT
+        assert generate(engine, 8) == expected.generated
 
 
-@pytest.mark.parametrize("variant", ["graph", "batched-prompt-fp32"])
+@pytest.mark.parametrize("variant", ["graph", "gpu-sampling", "batched-prompt-fp32"])
 @pytest.mark.parametrize("tokens", [12, 1100])  # 1100: more than fit into one batch
 def test_a_prompt_at_once_equals_one_token_at_a_time(small_model, variant, tokens):
     from llm_inference.cuda import CudaEngine
@@ -184,8 +191,29 @@ def test_a_prompt_at_once_equals_one_token_at_a_time(small_model, variant, token
         for start, end in zip([0, *ends], ends, strict=False):
             engine.prefill(prompt[start:end])
         assert engine.snapshot().position == tokens
-        assert relative_error(engine.logits(), expected) <= SCORE_LIMIT
+        if variant == "batched-prompt-fp32":
+            assert relative_error(engine.logits(), expected) <= SCORE_LIMIT
+        else:  # exactly the same kernels
+            assert np.array_equal(engine.logits(), expected)
         assert generate(engine, 8) == reply
+
+
+def test_rounded_prompts_do_not_depend_on_the_batches(small_model):
+    """Batches of other sizes, and at other positions, calculate the same for each token."""
+    from llm_inference.cuda import CudaEngine
+
+    prompt = [i * i % VOCABULARY for i in range(1100)]
+    engine = CudaEngine("batched-prompt")
+    engine.load(small_model, max_context=1200)
+    results = []
+    for ends in ([1100], [130, 1100], [10, 21, 400, 1090, 1100]):
+        engine.reset()
+        for start, end in zip([0, *ends], ends, strict=False):
+            engine.prefill(prompt[start:end])
+        results.append((engine.logits(), generate(engine, 8)))
+    for scores, reply in results[1:]:
+        assert np.array_equal(scores, results[0][0])
+        assert reply == results[0][1]
 
 
 def test_rounded_prompts_equal_pytorch_with_the_same_rounding(small_model, monkeypatch):
@@ -193,8 +221,8 @@ def test_rounded_prompts_equal_pytorch_with_the_same_rounding(small_model, monke
 
     In a model this small, one input that is rounded up instead of down can change the scores by
     more than 0.02. It happens by chance, where a number is almost exactly between two steps. A
-    mistake in the engine would change the scores of every prompt, so it is enough if some of them
-    agree completely.
+    mistake in the engine would change the scores of every prompt, so it is enough if a third of
+    them agree completely. (9 of 21 did when this was written.)
     """
     from llm_inference.cuda import CudaEngine
 
@@ -218,7 +246,7 @@ def test_rounded_prompts_equal_pytorch_with_the_same_rounding(small_model, monke
         engine.prefill(prompt.tolist())
         errors.append(relative_error(engine.logits(), model.output(hidden[-1:])[0].numpy()))
     print("\nerrors with the same rounding:", *(f"{e:.6f}" for e in sorted(errors)), end="")
-    assert sorted(errors)[2] <= 0.00005
+    assert sorted(errors)[6] <= 0.00005
 
 
 @pytest.mark.parametrize("sampling", [GREEDY, RANDOM], ids=["greedy", "random"])
@@ -535,20 +563,30 @@ def test_the_27b_with_a_prompt_in_batches(models_dir):
         pytest.skip(f"{target} not found, see docs/steps/07-start-speed.md")
     saved, info = golden.load(target, summary)
     long_prompt = (saved.prompt * 18)[:1100]  # more than two batches
-    expected = {"saved prompt": saved.tensors["prompt_scores"][-1].numpy()}
+    long_scores = None
     limits = {"batched-prompt-fp32": SCORE_LIMIT, "batched-prompt": ROUNDED_SCORE_LIMIT}
     for variant, limit in limits.items():
         gc.collect()
         torch.cuda.empty_cache()
         engine = CudaEngine(variant)
         engine.load(models_dir / info.model, max_context=1200)
-        for name, prompt in (("saved prompt", saved.prompt), ("1,100 tokens", long_prompt)):
+        engine.prefill(saved.prompt)
+        expected = saved.tensors["prompt_scores"][-1].numpy()
+        error = relative_error(engine.logits(), expected)
+        print(f"\n27B, {variant}, saved prompt: error {error:.7f}, limit {limit}", end="")
+        assert error <= limit
+        assert generate(engine, len(saved.generated)) == saved.generated
+
+        if long_scores is None:
             engine.reset()
-            engine.prefill(prompt)
-            scores = engine.logits()
-            error = relative_error(scores, expected.setdefault(name, scores))
-            print(f"\n27B, {variant}, {name}: error {error:.7f}, limit {limit}", end="")
-            assert scores.argmax() == expected[name].argmax()
-            if prompt is saved.prompt:
-                assert error <= limit
+            for token in long_prompt:
+                engine.prefill([token])
+            long_scores = engine.logits()
+        engine.reset()
+        engine.prefill(long_prompt)
+        error = relative_error(engine.logits(), long_scores)
+        print(f"\n27B, {variant}, 1,100 tokens: error {error:.7f}", end="")
+        assert engine.logits().argmax() == long_scores.argmax()
+        if variant == "batched-prompt-fp32":  # rounding has no limit here: see the guide of step 19
+            assert error <= limit
         del engine

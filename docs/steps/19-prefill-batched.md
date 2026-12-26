@@ -67,7 +67,7 @@ uv run python tools/gpu_lock.py acquire --task 19
 uv run pytest tests/kernels/test_prefill.py tests/runtime/test_engine.py -s
 ```
 
-Expected: all tests pass in about a minute.
+Expected: all tests pass in about a minute and a half.
 
 ### 2. Measure
 
@@ -76,6 +76,12 @@ uv run python -m llm_inference.bench engine --task 19 --power-mode "Turbo" --bac
 ```
 
 Expected: about 570 prompt tokens per second after less than a minute. With `--variant batched-prompt-fp32`, it uses the product without rounding. With `--prompt-tokens 32768`, it takes about 11 minutes.
+
+```powershell
+uv run python tests/runtime/measure_timeline.py --prompt 4096
+```
+
+Expected: the times of all kernels in a prompt, after less than a minute.
 
 ```powershell
 uv run python tests/golden/measure_rounding.py
@@ -109,15 +115,17 @@ One token at a time was not measured with 4,096 and 32,768 tokens.
 
 ### Where the time goes
 
-Trial: each kernel started alone with 512 tokens, median of five, times the number of layers. The sum is a little higher than in the engine.
+Measured inside the engine with `measure_timeline.py --prompt`, in microseconds per prompt token. We kept no file of the profiles:
 
-| Part | Microseconds per token |
-|---|---|
-| All matrices | 1,489 |
-| DeltaNet table, one token after the other | 456 |
-| Attention at the start of a prompt | 48 |
-| Attention after 3,584 tokens | 668 |
-| Attention after 32,256 tokens | 5,729 |
+| Part | Prompt of 4,096 | Prompt of 32,768 |
+|---|---|---|
+| All matrices | 1,082 (63%) | 1,024 (32%) |
+| Attention | 249 (14%) | 1,866 (58%) |
+| DeltaNet table, one token after the other | 320 (19%) | 284 (9%) |
+| Everything else, with the gaps | 70 (4%) | 66 (2%) |
+| Total | 1,721 | 3,240 |
+
+With the profiler, the engine is a little slower than in the benchmark (1,601 and 3,092).
 
 ### Size of a batch
 
@@ -133,11 +141,13 @@ Trial, prompt tokens per second, median of five:
 
 | Check | Result |
 |---|---|
-| FP32, saved prompt of the 27B | Error of the scores 0.000036, limit 0.005 |
-| INT8, saved prompt of the 27B | Error of the scores 0.0156, limit 0.03, the next 32 tokens are the same |
+| FP32, saved prompt of the 27B (64 tokens) | Error of the scores 0.000036, limit 0.005. The next 32 tokens are the same |
+| FP32, 1,100 tokens in three batches | Error of the scores 0.0003, limit 0.005 |
+| INT8, saved prompt of the 27B | Error of the scores 0.0156, limit 0.03. The next 32 tokens are the same |
+| INT8, small model, the same prompt in different batches | Exactly the same scores |
 | INT8 product against an exact one with the same rounded inputs | Error 0.0000006 at most |
 
-The limit for INT8 is higher, because the rounding explains the error. To be sure of that, we replaced the INT8 product by the FP32 one, but kept the rounded inputs. On 24 prompts of 100 to 2,000 tokens, the median error was 0.061, and 0.058 with the INT8 product. So the rounding causes it, and not the kernel. (This was a trial, its code is not in the repository.)
+The limit for INT8 is higher, because the rounding explains the error. To be sure of that, we replaced the INT8 product by the FP32 one, but kept the rounded inputs. On 24 prompts of 100 to 2,000 tokens, the median error was 0.061, and 0.058 with the INT8 product. So the rounding causes it, and not the kernel. So more than half of these prompts were above our usual limit of 0.03. (This was a trial, its code is not in the repository. The same is true for the table of batch sizes, the `dp4a` measurement and the test with some of the matrices.)
 
 Does the rounding make the model worse? [`measure_rounding.py`](../../tests/golden/measure_rounding.py) compares 409 places in 4,096 tokens of WikiText-2:
 
@@ -154,7 +164,9 @@ The difference in perplexity is about as large as its uncertainty. So we cannot 
 - **A short test can hide a problem.** With made-up tokens, the error of INT8 was 0.004. On the first long texts, it was up to 0.58.
 - **But the text of the test matters, too.** Those long texts were one short text, repeated. From the third copy of our prose on, the model itself loses track, and predicts badly even without any rounding. PyTorch shows exactly the same. In such a state, any tiny change grows. A natural text gave a fair answer.
 - **Rounding only some of the matrices did not help.** Each kind of matrix alone (inputs or outputs of attention and DeltaNet, or either half of the MLP) already gave errors of 0.2 to 0.4 on the worst of 14 prompts.
-- **We are still 2.6 times slower than llama.cpp with 128 tokens, and 5 times with 32,768.** With long prompts, attention takes most of the time. It uses only a small part of the GPU's calculating power, so it can become much faster. The DeltaNet table is the next step.
+- **The start of an answer is a little slower now.** After a pause, the GPU needs about two seconds to reach its full speed. The slow prompts used to hide that. Now it falls into the first tokens of the answer: 26.9 ms per token for the first 32, 24.7 ms for the next, then 24.0 ms as before. The benchmark warms the GPU up first, so it does not show this.
+- **Single kernels are measured too slow.** Started alone, the matrices took 1,489 microseconds per token, but only 1,082 inside the engine. So a table of where the time goes must come from the engine itself.
+- **We are still 2.6 times slower than llama.cpp with 128 tokens, and 5 times with 32,768.** With 32,768 tokens, attention takes 58% of the time. It uses only a small part of the GPU's calculating power, so it can become much faster. The DeltaNet table is the next step.
 
 ## Check your understanding
 

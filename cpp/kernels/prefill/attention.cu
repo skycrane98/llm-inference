@@ -8,7 +8,7 @@
 namespace llm {
 namespace {
 
-constexpr int kMaxSharing = 6;  // query heads that share one key/value head
+constexpr int kMaxSharing = 8;  // query heads that share one key/value head
 constexpr int kWarps = 8;       // of a block in attention_batch, one prompt token for each
 constexpr int kPiece = 32;      // tokens of the cache that are in shared memory at the same time
 constexpr float kInfinity = __builtin_huge_valf();
@@ -224,7 +224,7 @@ void attention_batch_simple(const KernelArgs& args, cudaStream_t stream) {
     const std::size_t kv_heads = cache[0], max_context = cache[1], head_dim = cache[2];
     require(queries.size() == 3 && queries[0] > 0 && queries[1] > 0 && queries[2] == head_dim &&
                 queries[1] % kv_heads == 0 && queries[1] / kv_heads <= kMaxSharing,
-            "attention_batch: 1 to 6 query heads must share each key/value head");
+            "attention_batch: 1 to 8 query heads must share each key/value head");
     const std::size_t tokens = queries[0], heads = queries[1];
     require(
         t[3].shape.size() == 2 && t[3].shape[0] == tokens && t[3].shape[1] >= 2 * heads * head_dim,

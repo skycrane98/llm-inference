@@ -11,8 +11,9 @@
 namespace llm {
 namespace {
 
-constexpr std::size_t kMaxBatch = 512;  // tokens at once
-constexpr std::size_t kGroup = 32;      // inputs that share one scale, see round_inputs
+// Tokens at once. On the 27B, 256 are 2% slower. The arrays below need 163 MiB for 512.
+constexpr std::size_t kMaxBatch = 512;
+constexpr std::size_t kGroup = 32;  // inputs that share one scale, see round_inputs
 
 // The first rows of a larger array, with another shape.
 Tensor first(const Tensor& tensor, std::vector<std::size_t> shape) {
@@ -22,6 +23,11 @@ Tensor first(const Tensor& tensor, std::vector<std::size_t> shape) {
 }  // namespace
 
 void Engine::reserve_batch() {
+    const std::size_t head_dim = memory_.shape().head_dim;
+    if (head_dim != 32 && head_dim != 64 && head_dim != 128 && head_dim != 256) {
+        // Fail now, and not in the middle of the first long prompt.
+        throw std::invalid_argument("batch_prompts needs a head size of 32, 64, 128 or 256");
+    }
     const std::size_t tokens = std::min(kMaxBatch, memory_.plan().max_context);
     std::size_t widest_result = 0, widest_input = hidden_size_, gated = 0, active = 0;
     for (const Layer& layer : layers_) {

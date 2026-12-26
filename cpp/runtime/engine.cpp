@@ -246,7 +246,7 @@ void Engine::reset() {
     has_scores_ = false;
 }
 
-void Engine::prefill(std::span<const int> tokens, const std::function<void()>& after_token) {
+void Engine::prefill(std::span<const int> tokens, const std::function<void()>& after_batch) {
     if (tokens.empty()) {
         throw std::invalid_argument("prefill needs at least one token");
     }
@@ -270,7 +270,7 @@ void Engine::prefill(std::span<const int> tokens, const std::function<void()>& a
             add_many(tokens.first(count), tokens.size() == count);
         }
         tokens = tokens.subspan(count);
-        after_token();
+        after_batch();
     }
 }
 
@@ -413,7 +413,8 @@ void Engine::prepare_graph(std::size_t position) {
     graph_position_ = position;
 }
 
-// The embedding table is in CPU memory. Only one row is needed: unpack it here and copy it.
+// The embedding table is in CPU memory. Only a few rows are needed: unpack them here and copy
+// them.
 void Engine::look_up(std::span<const int> tokens, const Tensor& out) {
     float* to = embedded_.data();
     for (const int token : tokens) {

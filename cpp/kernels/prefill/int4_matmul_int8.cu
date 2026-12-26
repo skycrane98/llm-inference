@@ -95,9 +95,9 @@ __global__ void int4_matmul_int8_kernel(const uint4* rounded, const float* input
                                         const int* starts, const uint4* codes, const __half* scales,
                                         float* out, std::size_t tokens, std::size_t rows,
                                         std::size_t groups) {
-    __shared__ unsigned inputs[kWords][kTileTokens];
-    __shared__ float shared_scales[kTileTokens];
-    __shared__ int shared_starts[kTileTokens];
+    __shared__ __align__(16) unsigned inputs[kWords][kTileTokens];
+    __shared__ __align__(16) float shared_scales[kTileTokens];
+    __shared__ __align__(16) int shared_starts[kTileTokens];
 
     const std::size_t row_tiles = (rows + kTileRows - 1) / kTileRows;
     const std::size_t first_token = blockIdx.x / row_tiles * kTileTokens;

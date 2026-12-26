@@ -67,7 +67,7 @@ def multiply_int8(matrix: Int4Matrix, x: torch.Tensor) -> torch.Tensor:
 
 # --- The matrix products ---
 
-# Around the tiles: 128 tokens, and 128 or 64 rows. The kernel must not write outside of `out`.
+# Around the tiles of 128 tokens and 128 rows. The kernel must not write outside of `out`.
 TOKENS = [1, 5, 127, 128, 129, 300]
 MATRICES = [(1, 32), (63, 96), (64, 64), (65, 64), (128, 32), (300, 5120), (5120, 17408)]
 
@@ -241,7 +241,7 @@ def test_state_steps(heads, key_heads, key_dim, value_dim, tokens):
     )
 
 
-HEADS = [(24, 4, 256), (1, 1, 32), (6, 3, 64), (5, 1, 128), (2, 2, 256)]
+HEADS = [(24, 4, 256), (1, 1, 32), (6, 3, 64), (8, 1, 128), (2, 2, 256)]
 
 
 @pytest.mark.parametrize(("tokens", "position"), [(1, 0), (1, 6), (7, 0), (4, 2)])
@@ -432,7 +432,7 @@ def test_the_right_sizes_are_accepted(kernel):
         ("attention_prepare_batch", {}, {"position": 8}, "do not fit"),
         ("attention_prepare_batch", {}, {"position": -1}, "do not fit"),
         ("attention_batch", {"value_cache": (2, 9, 32)}, {}, "both caches"),
-        ("attention_batch", {"queries": (3, 14, 32)}, {}, "1 to 6 query heads"),
+        ("attention_batch", {"queries": (3, 18, 32)}, {}, "1 to 8 query heads"),
         ("attention_batch", {"projected": (3, 255)}, {}, "projected must"),
         ("attention_batch", {"out": (3, 127)}, {}, "out must"),
         ("attention_batch", {}, {"position": 8}, "do not fit"),

@@ -19,12 +19,13 @@
 
 namespace llm {
 
-// What the engine must know about a model besides the shapes of its weights.
 // A batch takes as long as 128 tokens at once, because the matrix products calculate whole tiles.
-// Fewer tokens than this are faster one at a time.
+// Fewer tokens than this are faster one at a time. Without round_prompt_inputs, a batch takes twice
+// as long, so there it would be 21. That version is only for comparison.
 constexpr std::size_t kMinBatch = 10;
 constexpr double kL2Eps = 1e-6;  // written into Hugging Face's code, not in config.json
 
+// What the engine must know about a model besides the shapes of its weights.
 struct EngineSettings {
     double norm_eps = 0;
     std::vector<float> rope_frequencies;
@@ -55,10 +56,11 @@ struct EngineSnapshot {
     std::vector<float> scores;     // empty if they were not calculated
 };
 
-// Runs a model with INT4 weights, one token at a time. It launches every kernel of a token without
-// waiting: the stream keeps them in order. The CPU waits once, at the end of the token.
+// Runs a model with INT4 weights: one token at a time, or many prompt tokens at once. It launches
+// all kernels without waiting: the stream keeps them in order. The CPU waits once, at the end of
+// the token or batch.
 //
-// If a method throws in the middle of a token, call `reset` or `restore` before continuing.
+// If a method throws in the middle of that, call `reset` or `restore` before continuing.
 class Engine {
    public:
     // All weights must be uploaded. `memory` must live longer than the engine.
@@ -66,10 +68,10 @@ class Engine {
 
     void reset();
 
-    // Adds prompt tokens to the state. `after_token` is called after each one, and may throw to
-    // interrupt a long prompt. Throws std::invalid_argument, without changing the state, if there
-    // are no tokens, if they do not fit, or if one is not in the vocabulary.
-    void prefill(std::span<const int> tokens, const std::function<void()>& after_token);
+    // Adds prompt tokens to the state. `after_batch` is called after every token or batch, and may
+    // throw to interrupt a long prompt. Throws std::invalid_argument, without changing the state,
+    // if there are no tokens, if they do not fit, or if one is not in the vocabulary.
+    void prefill(std::span<const int> tokens, const std::function<void()>& after_batch);
 
     // Generates up to `max_tokens`. Every token is in the state before `on_token` gets it. The next
     // one may be chosen already then, so `on_token` must not change the state.
