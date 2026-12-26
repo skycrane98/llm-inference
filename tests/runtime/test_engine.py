@@ -44,6 +44,9 @@ RANDOM = SamplingParams(temperature=1.5, top_k=40, top_p=0.95, seed=3, ignore_st
 SCORE_LIMIT = 0.005
 
 
+KERNEL_VARIANTS = ["simple", "int4-split", "int4-wide"]
+
+
 def calculate(engine, prompt: list[int], count: int) -> golden.Outputs:
     """The same results as `golden.calculate`, but from the CUDA engine."""
     engine.reset()
@@ -113,7 +116,13 @@ def engine(small_model):
     return engine
 
 
-def test_small_model_equals_pytorch(engine, small_model):
+@pytest.mark.parametrize("variant", KERNEL_VARIANTS)
+def test_small_model_equals_pytorch(small_model, variant):
+    from llm_inference import cuda
+
+    assert list(cuda.KERNEL_VARIANTS) == KERNEL_VARIANTS  # a new one must be added here too
+    engine = cuda.CudaEngine(variant)
+    engine.load(small_model, max_context=20)
     checkpoint = open_checkpoint(small_model, load_config(small_model))
     read = checkpoint.tensor
 
@@ -127,7 +136,7 @@ def test_small_model_equals_pytorch(engine, small_model):
     # 12 + 8 tokens fill the context completely.
     expected = golden.calculate(Model(checkpoint, "cpu"), PROMPT, 8)
     ours = calculate(engine, PROMPT, 8)
-    check_scores(ours, expected, "small model")
+    check_scores(ours, expected, f"small model, {variant}")
     assert ours.generated == expected.generated
 
 
@@ -273,10 +282,8 @@ def test_wrong_use_is_an_error(engine, small_model):
     fake.load(small_model, max_context=4)
     with pytest.raises(TypeError, match="different backend"):
         engine.restore(fake.snapshot())
-    unknown = CudaEngine(kernel_variant="magic")
-    with pytest.raises(ValueError, match="no kernel rms_norm/magic"):
-        unknown.load(small_model, max_context=4)
-        unknown.prefill([1])
+    with pytest.raises(ValueError, match="no variant magic: use simple"):
+        CudaEngine(kernel_variant="magic")
 
 
 # --- Choosing a token ---

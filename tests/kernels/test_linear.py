@@ -27,6 +27,8 @@ EPS = 1e-6
 # 255 to 257 surround the block size of 256, where an off-by-one error would show.
 SIZES = [1, 255, 256, 257, 5120]
 
+MATVEC_VARIANTS = ["simple", "split", "wide"]
+
 
 def random(*shape: int, seed: int = 0) -> torch.Tensor:
     return torch.randn(shape, generator=torch.Generator().manual_seed(seed))
@@ -74,9 +76,10 @@ def test_rms_norm_uses_epsilon():
     assert torch.equal(out[1], torch.zeros(64))
 
 
-@pytest.mark.parametrize("columns", [32, 96, 5120])
-@pytest.mark.parametrize("rows", [1, 255, 256, 257, 1000])
-def test_int4_matvec(rows, columns):
+@pytest.mark.parametrize("variant", MATVEC_VARIANTS)
+@pytest.mark.parametrize("columns", [32, 96, 5120, 17408])
+@pytest.mark.parametrize("rows", [1, 255, 256, 257, 1000, 5121])
+def test_int4_matvec(rows, columns, variant):
     matrix = random_matrix(rows, columns)
 
     def reference(x, codes, scales):
@@ -84,7 +87,7 @@ def test_int4_matvec(rows, columns):
 
     check_kernel(
         "int4_matvec",
-        "simple",
+        variant,
         inputs={"x": random(columns, seed=2), "codes": matrix.codes, "scales": matrix.scales},
         outputs={"out": torch.empty(rows)},
         reference=reference,
@@ -92,7 +95,8 @@ def test_int4_matvec(rows, columns):
     )
 
 
-def test_int4_matvec_reads_every_weight():
+@pytest.mark.parametrize("variant", MATVEC_VARIANTS)
+def test_int4_matvec_reads_every_weight(variant):
     """An input with a single 1 returns one column of the matrix, exactly as it is unpacked."""
     matrix = random_matrix(40, 64)
     unpacked = matrix[:]
@@ -103,8 +107,23 @@ def test_int4_matvec_reads_every_weight():
             "scales": matrix.scales,
             "out": torch.empty(40),
         }
-        out = run_kernel("int4_matvec", "simple", tensors)[0]["out"]
+        out = run_kernel("int4_matvec", variant, tensors)[0]["out"]
         assert torch.equal(out, unpacked[:, column]), column
+
+
+@pytest.mark.parametrize("variant", ["split", "wide"])
+def test_int4_matvec_with_too_many_columns(variant):
+    """32,768 columns need 1,024 threads for a row, and a block cannot have more."""
+    for columns, fits in ((32_768, True), (32_800, False)):
+        matrix = random_matrix(2, columns)
+        tensors = {"x": random(columns), "codes": matrix.codes, "scales": matrix.scales}
+        tensors["out"] = torch.empty(2)
+        if fits:
+            out = run_kernel("int4_matvec", variant, tensors)[0]["out"]
+            assert relative_error(out, matrix.multiply(tensors["x"][None])[0]) <= LIMIT
+        else:
+            with pytest.raises(ValueError, match="more than 32,768 columns"):
+                run_kernel("int4_matvec", variant, tensors)
 
 
 @pytest.mark.parametrize("n", [*SIZES, 17408])

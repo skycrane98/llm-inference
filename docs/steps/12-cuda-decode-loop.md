@@ -176,7 +176,7 @@ uv run python tools/gpu_lock.py acquire --task 12
 uv run pytest tests/runtime/test_engine.py -s
 ```
 
-Expected: `27 passed`, in about 35 seconds. It prints the error of the scores for the small model and for the 27B.
+Expected: `27 passed` (more after later steps), in about 35 seconds. It prints the error of the scores for the small model and for the 27B.
 
 ### 3. Ask the 27B something
 
@@ -192,22 +192,22 @@ Expected: after about 20 seconds the reply appears, word by word. The model thin
 uv run pytest
 ```
 
-Expected: `491 passed`, in 4 to 5 minutes.
+Expected: `491 passed` (more after later steps), in 4 to 5 minutes.
 
 ### 5. Measure the speed
 
 Connect the power supply, set the power mode to Turbo, and leave the laptop alone during the measurement.
 
 ```powershell
-uv run python -m llm_inference.bench engine --task 12 --power-mode "Turbo" --backend cuda --model Qwen3.8-27B-INT4
+uv run python -m llm_inference.bench engine --task 12 --power-mode "Turbo" --backend cuda --variant simple --model Qwen3.8-27B-INT4
 ```
 
-Expected: after about 8 minutes, the speeds and `Result written: ...`. It generates 256 tokens after a prompt of 128, once to warm up and then five times. There is no progress display.
+Expected: after about 8 minutes, the speeds and `Result written: ...`. It generates 256 tokens after a prompt of 128, once to warm up and then five times. There is no progress display. `--variant simple` selects the kernels of this step, because later steps added faster ones.
 
 ### 6. See where the time goes
 
 ```powershell
-uv run python tests/runtime/measure_timeline.py
+uv run python tests/runtime/measure_timeline.py --variant simple
 ```
 
 Expected: a table like the one above, after about a minute. It lists every small kernel separately. With `--keep build/profile`, the recording stays in that folder, which git ignores, and you can open `engine.nsys-rep` in Nsight Systems.

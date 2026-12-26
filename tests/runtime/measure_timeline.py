@@ -7,6 +7,7 @@ generated tokens, per kernel and for the gaps between them. It needs no administ
 """
 
 import argparse
+import math
 import os
 import shutil
 import sqlite3
@@ -18,23 +19,26 @@ from collections import defaultdict
 from pathlib import Path
 
 from llm_inference.bench.machine import gpu_is_locked
+from llm_inference.cuda import NEWEST_VARIANT, CudaEngine
+from llm_inference.model.config import FULL_ATTENTION, load_config
+from llm_inference.model.weights import OUTPUT_LAYER, expected_shapes
 from llm_inference.reference.golden import MODEL
 
 PROMPT_TOKENS = 128
 GENERATED_TOKENS = 32
-MATRIX = "int4_matvec_kernel"
-HIDDEN_SIZE = 5120
-VALUE_HEADS = 48  # rows of the only matrices with less than one block of threads
+DELTANET_MATRICES = ["in_proj_qkv", "in_proj_b", "in_proj_a", "in_proj_z", "out_proj"]
+MLP_MATRICES = ["gate", "up", "down"]
 BYTES_PER_WEIGHT = 0.5 + 2 / 32  # a 4-bit code, and one FP16 scale for 32 weights
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--generate", action="store_true", help="only generate: used by the script")
+    parser.add_argument("--variant", default=NEWEST_VARIANT, help="kernels of the engine")
     parser.add_argument("--keep", type=Path, help="folder for the profile, to open it in Nsight")
     args = parser.parse_args()
     if args.generate:
-        generate()
+        generate(args.variant)
         return
     if "ENGINE_MODELS_DIR" not in os.environ:
         sys.exit("Set ENGINE_MODELS_DIR to the folder with the downloaded models.")
@@ -43,17 +47,16 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as temporary:
         folder = args.keep or Path(temporary)
         folder.mkdir(parents=True, exist_ok=True)
-        report(profile(folder / "engine"))
+        report(profile(folder / "engine", args.variant))
 
 
-def generate() -> None:
+def generate(variant: str) -> None:
     from llm_inference.api import SamplingParams
     from llm_inference.bench.prompts import build_prompt
-    from llm_inference.cuda import CudaEngine
     from llm_inference.model.tokenizer import ChatTokenizer
 
     folder = Path(os.environ["ENGINE_MODELS_DIR"]) / MODEL
-    engine = CudaEngine()
+    engine = CudaEngine(variant)
     engine.load(folder, max_context=PROMPT_TOKENS + GENERATED_TOKENS)
     engine.prefill(build_prompt("prose", PROMPT_TOKENS, ChatTokenizer(folder).encode))
     sampling = SamplingParams(ignore_stop_tokens=True)
@@ -67,11 +70,12 @@ def find_nsys() -> str:
     return program or sys.exit("Nsight Systems was not found. It comes with the CUDA Toolkit.")
 
 
-def profile(target: Path) -> Path:
+def profile(target: Path, variant: str) -> Path:
     nsys, database = find_nsys(), target.with_suffix(".sqlite")
     recording = target.with_suffix(".nsys-rep")
     run = [nsys, "profile", "--trace=cuda", "--sample=none", "--cpuctxsw=none"]
     run += ["--force-overwrite=true", f"--output={target}", sys.executable, __file__, "--generate"]
+    run += ["--variant", variant]
     export = [nsys, "export", "--type=sqlite", "--force-overwrite=true"]
     for command in (run, [*export, f"--output={database}", str(recording)]):
         result = subprocess.run(command, capture_output=True, text=True, errors="replace")
@@ -80,39 +84,43 @@ def profile(target: Path) -> Path:
     return database
 
 
-def matrix_shape(rows: int, kernel_before: tuple) -> str:
-    """Rows x columns. The profile has only the number of threads: one per row, in blocks of 256."""
-    if rows <= 256:
-        return f"{VALUE_HEADS} x {HIDDEN_SIZE}"
-    # Matrices that return to the hidden size read the result of a gate, with a thread per number.
-    # All others read the hidden state itself.
-    columns = kernel_before[3] if rows == HIDDEN_SIZE else HIDDEN_SIZE
-    return f"{rows} x {columns}"
+def matrices_of_one_token() -> list[tuple[int, int]]:
+    """Rows and columns of every matrix, in the order in which engine.cpp multiplies them."""
+    config = load_config(Path(os.environ["ENGINE_MODELS_DIR"]) / MODEL)
+    shapes = expected_shapes(config)
+    mixers = {
+        True: [f"self_attn.{name}_proj" for name in "qkvo"],
+        False: [f"linear_attn.{name}" for name in DELTANET_MATRICES],
+    }
+    names = []
+    for layer, kind in enumerate(config.layer_types):
+        for name in mixers[kind == FULL_ATTENTION] + [f"mlp.{m}_proj" for m in MLP_MATRICES]:
+            names.append(f"layers.{layer}.{name}.weight")
+    return [shapes[name] for name in [*names, OUTPUT_LAYER]]
 
 
-def gb_per_s(label: str, nanoseconds: float) -> str:
-    """How fast the weights of a matrix were read. Empty for all other kernels."""
-    if " x " not in label:
-        return ""
-    rows, columns = (int(part) for part in label.split(maxsplit=1)[1].split(" x "))
-    return f"{rows * columns * BYTES_PER_WEIGHT / nanoseconds:.1f} GB/s"
+def gb_per_s(shape: tuple[int, int], nanoseconds: float) -> str:
+    return f"{math.prod(shape) * BYTES_PER_WEIGHT / nanoseconds:.1f} GB/s"
 
 
 def report(database: Path) -> None:
     connection = sqlite3.connect(database)
     kernels = connection.execute(
-        "SELECT k.start, k.end, s.value, k.gridX * k.blockX, r.end - r.start "
+        "SELECT k.start, k.end, s.value, r.end - r.start "
         "FROM CUPTI_ACTIVITY_KIND_KERNEL k JOIN StringIds s ON s.id = k.shortName "
         "JOIN CUPTI_ACTIVITY_KIND_RUNTIME r ON r.correlationId = k.correlationId "
         "ORDER BY k.start"
     ).fetchall()
     connection.close()
 
-    # A token ends with the largest matrix, the output layer. The whole prompt needs it only once.
-    largest = max(threads for _, _, name, threads, _ in kernels if name == MATRIX)
-    ends = [i for i, kernel in enumerate(kernels) if kernel[2:4] == (MATRIX, largest)]
-    if len(ends) != GENERATED_TOKENS + 1:
-        sys.exit(f"{len(ends)} output layers found, {GENERATED_TOKENS + 1} expected")
+    # A generated token ends with its last matrix, the output layer. So count matrices from the end.
+    matrices = matrices_of_one_token()
+    products = [i for i, kernel in enumerate(kernels) if "int4_matvec" in kernel[2]]
+    # Prompt tokens except the last one skip the output layer.
+    expected = (PROMPT_TOKENS + GENERATED_TOKENS) * len(matrices) - (PROMPT_TOKENS - 1)
+    if len(products) != expected:
+        sys.exit(f"{len(products)} matrix products found, {expected} expected")
+    ends = products[-1 - GENERATED_TOKENS * len(matrices) :: len(matrices)]
 
     total = (kernels[ends[-1]][1] - kernels[ends[0]][1]) / GENERATED_TOKENS
     time, count = defaultdict(int), defaultdict(int)
@@ -120,11 +128,12 @@ def report(database: Path) -> None:
     for token in range(GENERATED_TOKENS):
         first, last = ends[token] + 1, ends[token + 1]
         between.append(kernels[first][0] - kernels[first - 1][1])
+        shapes = iter(matrices)
         for i in range(first, last + 1):
-            start, end, name, threads, launch = kernels[i]
+            start, end, name, launch = kernels[i]
             label = name.removesuffix("_kernel")
-            if name == MATRIX:
-                label += " " + matrix_shape(threads, kernels[i - 1])
+            if "int4_matvec" in name:
+                label = next(shapes)
             time[label] += end - start
             count[label] += 1
             launches.append(launch)
@@ -138,8 +147,15 @@ def report(database: Path) -> None:
     print(f"Per generated token, average of {GENERATED_TOKENS}:\n")
     print(f"{'':28}{'Kernels':>8}{'Time':>12}{'Share':>8}{'Speed':>11}")
     for label, nanoseconds in sorted(time.items(), key=lambda item: -item[1]):
-        speed = gb_per_s(label, nanoseconds / count[label])
-        line(label, nanoseconds / GENERATED_TOKENS, count[label] // GENERATED_TOKENS, speed)
+        number, speed = count[label] // GENERATED_TOKENS, ""
+        if isinstance(label, tuple):  # a matrix
+            speed = gb_per_s(label, nanoseconds / count[label])
+            label = f"matrix {label[0]} x {label[1]}"
+        line(label, nanoseconds / GENERATED_TOKENS, number, speed)
+    products = sum(nanoseconds for label, nanoseconds in time.items() if isinstance(label, tuple))
+    weights = sum(math.prod(shape) for shape in matrices)
+    speed = gb_per_s((weights, 1), products / GENERATED_TOKENS)
+    line("all matrices", products / GENERATED_TOKENS, len(matrices), speed)
     line("gaps between kernels", sum(inside) / GENERATED_TOKENS)
     line("gap between two tokens", sum(between) / GENERATED_TOKENS)
     line("total", total, sum(count.values()) // GENERATED_TOKENS)

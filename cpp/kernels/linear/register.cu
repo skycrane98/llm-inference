@@ -14,14 +14,13 @@ void register_linear(KernelRegistry& registry) {
          {{"x", DType::kF32, kIn}, {"weight", DType::kBF16, kIn}, {"out", DType::kF32, kOut}},
          {"eps"},
          rms_norm_simple});
-    registry.add({"int4_matvec",
-                  "simple",
-                  {{"x", DType::kF32, kIn},
-                   {"codes", DType::kU8, kIn},
-                   {"scales", DType::kF16, kIn},
-                   {"out", DType::kF32, kOut}},
-                  {},
-                  int4_matvec_simple});
+    const std::vector<TensorParam> int4_matvec = {{"x", DType::kF32, kIn},
+                                                  {"codes", DType::kU8, kIn},
+                                                  {"scales", DType::kF16, kIn},
+                                                  {"out", DType::kF32, kOut}};
+    registry.add({"int4_matvec", "simple", int4_matvec, {}, int4_matvec_simple});
+    registry.add({"int4_matvec", "split", int4_matvec, {}, int4_matvec_split});
+    registry.add({"int4_matvec", "wide", int4_matvec, {}, int4_matvec_wide});
     registry.add(
         {"silu_gate",
          "simple",
