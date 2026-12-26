@@ -69,6 +69,7 @@ def _parse_arguments() -> argparse.Namespace:
     engine = commands.add_parser("engine", parents=[common], help="measure an engine")
     engine.add_argument("--backend", required=True, choices=["fake", "reference", "cuda"])
     engine.add_argument("--model", help="folder name inside ENGINE_MODELS_DIR")
+    engine.add_argument("--variant", help="kernels of the cuda backend, default: the newest")
     engine.add_argument("--prompt-set", default="prose", choices=prompt_sets())
     engine.add_argument("--prompt-tokens", type=int, default=128)
     engine.add_argument("--generate", type=int, default=256)
@@ -149,10 +150,10 @@ def _engine(args: argparse.Namespace) -> None:
         weight_format = "int4" if isinstance(checkpoint, Int4Checkpoint) else "bf16"
         prompt = build_prompt(args.prompt_set, args.prompt_tokens, ChatTokenizer(model_dir).encode)
         if args.backend == "cuda":
-            from llm_inference.cuda import CudaEngine
+            from llm_inference.cuda import NEWEST_VARIANT, CudaEngine
 
-            engine = CudaEngine()
-            kernel_variant = engine.kernel_variant
+            kernel_variant = args.variant or NEWEST_VARIANT
+            engine = CudaEngine(kernel_variant)
         else:
             from llm_inference.reference.model import ReferenceEngine
 

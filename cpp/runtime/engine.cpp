@@ -43,9 +43,12 @@ Engine::Engine(ModelMemory& memory, EngineSettings settings)
         throw std::invalid_argument("weight " + missing.front() + " was not uploaded");
     }
     for (const Kernel& kernel : kernel_registry().all()) {
-        if (kernel.variant == settings_.kernel_variant) {
+        if (kernel.variant == "simple") {
             kernels_[kernel.name] = &kernel;
         }
+    }
+    for (const auto& [name, variant] : settings_.kernel_variants) {
+        kernels_[name] = &kernel_registry().find(name, variant);  // an error if it does not exist
     }
 
     const ModelShape& shape = memory.shape();
@@ -169,8 +172,7 @@ void Engine::run(const char* kernel, std::initializer_list<Tensor> tensors,
                  std::initializer_list<double> numbers) {
     const auto entry = kernels_.find(kernel);
     if (entry == kernels_.end()) {
-        throw std::invalid_argument("no kernel " + std::string(kernel) + "/" +
-                                    settings_.kernel_variant);
+        throw std::invalid_argument("no kernel " + std::string(kernel));
     }
     launch(*entry->second, {tensors, numbers}, stream_.get());
 }

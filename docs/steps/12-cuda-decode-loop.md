@@ -199,15 +199,15 @@ Expected: `491 passed`, in 4 to 5 minutes.
 Connect the power supply, set the power mode to Turbo, and leave the laptop alone during the measurement.
 
 ```powershell
-uv run python -m llm_inference.bench engine --task 12 --power-mode "Turbo" --backend cuda --model Qwen3.8-27B-INT4
+uv run python -m llm_inference.bench engine --task 12 --power-mode "Turbo" --backend cuda --variant simple --model Qwen3.8-27B-INT4
 ```
 
-Expected: after about 8 minutes, the speeds and `Result written: ...`. It generates 256 tokens after a prompt of 128, once to warm up and then five times. There is no progress display.
+Expected: after about 8 minutes, the speeds and `Result written: ...`. It generates 256 tokens after a prompt of 128, once to warm up and then five times. There is no progress display. `--variant simple` selects the kernels of this step, because later steps added faster ones.
 
 ### 6. See where the time goes
 
 ```powershell
-uv run python tests/runtime/measure_timeline.py
+uv run python tests/runtime/measure_timeline.py --variant simple
 ```
 
 Expected: a table like the one above, after about a minute. It lists every small kernel separately. With `--keep build/profile`, the recording stays in that folder, which git ignores, and you can open `engine.nsys-rep` in Nsight Systems.

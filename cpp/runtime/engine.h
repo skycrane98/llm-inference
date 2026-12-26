@@ -20,7 +20,8 @@ namespace llm {
 struct EngineSettings {
     double norm_eps = 0;
     std::vector<float> rope_frequencies;
-    std::string kernel_variant = "simple";
+    // Kernel name -> variant. All kernels that are not listed use "simple".
+    std::unordered_map<std::string, std::string> kernel_variants;
 };
 
 enum class StopReason { kMaxTokens, kStopToken, kCallback, kContextFull };

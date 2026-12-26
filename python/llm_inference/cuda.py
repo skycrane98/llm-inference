@@ -25,6 +25,15 @@ from llm_inference.model.config import ModelConfig, load_config
 from llm_inference.model.tokenizer import ChatTokenizer
 from llm_inference.runtime import load_int4
 
+# Every optimization adds an entry, so that each step can be measured again. An entry lists the
+# kernels that are not "simple".
+KERNEL_VARIANTS: dict[str, dict[str, str]] = {
+    "simple": {},
+    "int4-split": {"int4_matvec": "split"},
+    "int4-wide": {"int4_matvec": "wide"},
+}
+NEWEST_VARIANT = "int4-wide"
+
 
 def rope_frequencies(config: ModelConfig) -> list[float]:
     """How fast each pair of numbers rotates. In FP32, as in Hugging Face's code."""
@@ -42,7 +51,9 @@ class _CudaSnapshot:
 class CudaEngine:
     """`Engine` in api.py explains the methods."""
 
-    def __init__(self, kernel_variant: str = "simple") -> None:
+    def __init__(self, kernel_variant: str = NEWEST_VARIANT) -> None:
+        if kernel_variant not in KERNEL_VARIANTS:
+            raise ValueError(f"no variant {kernel_variant}: use {', '.join(KERNEL_VARIANTS)}")
         self.kernel_variant = kernel_variant
         self._engine: _native.Engine | None = None
         self._stats = EngineStats()
@@ -58,7 +69,10 @@ class CudaEngine:
         self._memory = None
         self._memory = load_int4(model_dir, max_context)
         self._engine = _native.Engine(
-            self._memory, config.rms_norm_eps, rope_frequencies(config), self.kernel_variant
+            self._memory,
+            config.rms_norm_eps,
+            rope_frequencies(config),
+            KERNEL_VARIANTS[self.kernel_variant],
         )
         self._stats = EngineStats()
 

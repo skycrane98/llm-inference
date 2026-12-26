@@ -12,6 +12,8 @@ namespace llm {
 // Each of these starts one kernel. register.cu lists their parameters.
 void rms_norm_simple(const KernelArgs& args, cudaStream_t stream);
 void int4_matvec_simple(const KernelArgs& args, cudaStream_t stream);
+void int4_matvec_split(const KernelArgs& args, cudaStream_t stream);
+void int4_matvec_wide(const KernelArgs& args, cudaStream_t stream);
 void silu_gate_simple(const KernelArgs& args, cudaStream_t stream);
 void residual_add_simple(const KernelArgs& args, cudaStream_t stream);
 
