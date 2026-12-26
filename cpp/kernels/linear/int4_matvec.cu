@@ -10,7 +10,6 @@ namespace {
 
 constexpr std::size_t kGroup = 32;  // neighbouring weights of a row that share one scale
 constexpr std::size_t kMaxSharedBytes = 32 << 10;  // of one block
-constexpr std::size_t kWarp = 32;                  // threads that run in step
 
 // out = matrix * x, where a weight of the matrix is (code - 8) * scale.
 //
@@ -68,14 +67,6 @@ __device__ float group_sum(const float (&x)[kGroup], const uint4& codes) {
         sum += static_cast<float>(code - 8) * x[i];
     }
     return sum;
-}
-
-// Adds up one number of each of the 32 threads of a warp. Every thread gets the result.
-__device__ float warp_sum(float value) {
-    for (int distance = kWarp / 2; distance > 0; distance /= 2) {
-        value += __shfl_xor_sync(0xffffffff, value, distance);
-    }
-    return value;
 }
 
 template <bool kWide>

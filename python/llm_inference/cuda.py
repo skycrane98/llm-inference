@@ -31,8 +31,9 @@ KERNEL_VARIANTS: dict[str, dict[str, str]] = {
     "simple": {},
     "int4-split": {"int4_matvec": "split"},
     "int4-wide": {"int4_matvec": "wide"},
+    "rms-norm": {"int4_matvec": "wide", "rms_norm": "parallel"},
 }
-NEWEST_VARIANT = "int4-wide"
+NEWEST_VARIANT = "rms-norm"
 
 
 def rope_frequencies(config: ModelConfig) -> list[float]:

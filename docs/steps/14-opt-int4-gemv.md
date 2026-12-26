@@ -1,12 +1,12 @@
 # Step 14: Reading the INT4 weights fast
 
-**Task:** 14 · **PR:** [#19](https://github.com/skycrane98/llm-inference/pull/19) · **Previous step:** [12, The complete CUDA engine](12-cuda-decode-loop.md)
+**Task:** 14 · **PR:** [#19](https://github.com/skycrane98/llm-inference/pull/19) (matrices), PRLINK (`rms_norm`) · **Previous step:** [12, The complete CUDA engine](12-cuda-decode-loop.md)
 
 Step 13 (removing waits) comes later: the profile of step 12 showed that this one matters far more.
 
 ## In short
 
-A new version of the matrix product reads the INT4 weights at 668 GB/s instead of 85. All 497 matrix products of a token now take 21.6 ms instead of 168.9. The engine writes 15.1 tokens per second instead of 4.7.
+A new version of the matrix product reads the INT4 weights at 668 GB/s instead of 85. All 497 matrix products of a token now take 21.6 ms instead of 168.9. The engine writes 15.1 tokens per second instead of 4.7. A second change, `rms_norm` with many threads, brings it to 28.0.
 
 ## The problem
 
@@ -75,6 +75,33 @@ Everything is in [`int4_matvec.cu`](../../cpp/kernels/linear/int4_matvec.cu).
 
 We had planned to reorder the weights when they are copied to the GPU. The largest matrix now reaches 804 GB/s with the same layout as in the file. That is 92% of the measured maximum, so the layout is not what limits us.
 
+## Part 2: `rms_norm`
+
+After the matrices, one small kernel took 53% of the time. `rms_norm` divides a vector by its average size, and the simple version uses a single thread for a whole vector of 5,120 numbers. It takes 0.22 ms each time, 161 times per token.
+
+The new version in [`rms_norm.cu`](../../cpp/kernels/linear/rms_norm.cu) uses the same method as the matrices. One block handles one vector, and its 1,024 threads take 5 numbers each. They add up their squares with `warp_sum` and through shared memory. Then they wait for each other at a **barrier** (`__syncthreads`), because every thread needs the total before it can divide its own numbers.
+
+We measured three block sizes in the whole model:
+
+| Threads per block | 256 | 512 | 1,024 |
+|---|---|---|---|
+| All `rms_norm` of a token | 1.87 ms | 1.13 ms | **0.72 ms** |
+
+More than 1,024 threads are not possible in one block.
+
+### A surprise: the GPU slows down
+
+`rms_norm` now takes 0.7 instead of 35.3 ms, but the matrices became slower: 24.7 instead of 21.6 ms, with exactly the same code. We recorded the GPU's clock while the engine was writing:
+
+| | Clock | Power | Limited by |
+|---|---|---|---|
+| Slow `rms_norm` | about 2,590 MHz | 110 W | nothing |
+| Fast `rms_norm` | about 1,640 MHz | 106 W | power (`SW Power Cap`) |
+
+Before, the GPU could rest during every `rms_norm`, because only one thread was working. Now the matrices follow each other almost without a break, and the driver lowers the clock to save power. We do not know why it already does so at 106 W: the limit is 175 W, and the bandwidth test of step 02 reaches it.
+
+The memory clock stays the same. So the weights could still arrive just as fast, but the calculation with them became slower. This tells us what to do next: a kernel that needs fewer instructions for each weight.
+
 ## Run it yourself
 
 You need the converted 27B from [step 06](06-int4-weights.md#run-it-yourself) and the saved outputs from [step 07](07-start-speed.md#run-it-yourself). Close other programs that use the GPU.
@@ -93,7 +120,7 @@ uv run python tools/gpu_lock.py acquire --task 14
 uv run pytest tests/kernels/test_linear.py tests/runtime/test_engine.py -s
 ```
 
-Expected: `147 passed` in less than a minute, and the errors of the scores.
+Expected: `164 passed` in less than a minute, and the errors of the scores.
 
 ### 2. See where the time goes
 
@@ -101,7 +128,7 @@ Expected: `147 passed` in less than a minute, and the errors of the scores.
 uv run python tests/runtime/measure_timeline.py
 ```
 
-Expected: the times of all kernels after about half a minute. Add `--variant int4-split` or `--variant simple` for the older versions.
+Expected: the times of all kernels after about half a minute. Add `--variant int4-wide`, `int4-split` or `simple` for the older versions.
 
 ### 3. Measure the speed
 
@@ -111,7 +138,7 @@ Connect the power supply and set the power mode to Turbo.
 uv run python -m llm_inference.bench engine --task 14 --power-mode "Turbo" --backend cuda --model Qwen3.8-27B-INT4
 ```
 
-Expected: after about 3 minutes, the speeds and `Result written: ...`.
+Expected: after about 2 minutes, the speeds and `Result written: ...`.
 
 ```powershell
 uv run python tools/gpu_lock.py release --task 14
@@ -127,6 +154,8 @@ uv run python tools/gpu_lock.py release --task 14
 ## Results
 
 ### The matrices, per token
+
+Measured with the slow `rms_norm`, so without the lower clock:
 
 | Matrix | Number | `simple` | `split` | `wide` | `wide`, read at |
 |---|---|---|---|---|---|
@@ -145,17 +174,21 @@ uv run python tools/gpu_lock.py release --task 14
 
 ### The whole engine
 
-128 prompt tokens and 256 generated ones, median of five runs. The files are [`results/14-cuda-Qwen3.8-27B-INT4-int4-128-20261226-113840.json`](../../results/14-cuda-Qwen3.8-27B-INT4-int4-128-20261226-113840.json) and the one of [step 12](12-cuda-decode-loop.md#results):
+128 prompt tokens and 256 generated ones, median of five runs:
 
-| Measurement | Step 12 | Step 14 | Lowest to highest | Change |
-|---|---|---|---|---|
-| **Generated tokens per second** | 4.704 | **15.076** | 14.840 to 15.092 | 3.2 times |
-| Prompt tokens per second | 4.805 | 15.533 | 15.409 to 15.538 | 3.2 times |
-| Time to the first token | 26.85 s | 8.31 s | 8.30 to 8.37 s | |
-| Joules per generated token, with the prompt | 42.3 | 11.8 | 11.4 to 11.9 | 3.6 times less |
-| Use of the measured bandwidth | 8.0% | 25.5% | | |
+| Measurement | Step 12 | Matrices | Matrices and `rms_norm` |
+|---|---|---|---|
+| **Generated tokens per second** | 4.704 | 15.076 | **27.984** |
+| Lowest to highest | 4.701 to 4.705 | 14.840 to 15.092 | 27.978 to 28.011 |
+| Prompt tokens per second | 4.805 | 15.533 | 29.584 |
+| Time to the first token | 26.85 s | 8.31 s | 4.36 s |
+| Joules per generated token, with the prompt | 42.3 | 11.8 | 6.1 |
+| Use of the measured bandwidth | 8.0% | 25.5% | 47.4% |
+| Average GPU clock | 2,827 MHz | 2,689 MHz | 1,734 MHz |
+| Error of the final scores (limit 0.005) | 0.0000190 | 0.0000214 | 0.0000165 |
+| File in `results/` | [step 12](12-cuda-decode-loop.md#results) | [`...113840.json`](../../results/14-cuda-Qwen3.8-27B-INT4-int4-128-20261226-113840.json) | [`...115216.json`](../../results/14-cuda-Qwen3.8-27B-INT4-int4-128-20261226-115216.json) |
 
-The result is still right: the error of the final scores is 0.0000214 (limit 0.005, step 12: 0.0000190), and all 32 generated tokens are the same as the saved ones. `split` was checked with the small model and in the kernel tests, but not with the whole 27B.
+All 32 generated tokens are the same as the saved ones in every version. `split` was checked with the small model and in the kernel tests, but not with the whole 27B.
 
 ### Prediction and result
 
@@ -165,13 +198,17 @@ The result is still right: the error of the final scores is 0.0000214 (limit 0.0
 | One token | 63 to 73 ms | 66.6 ms |
 | Large matrices, share of the measured maximum | 60 to 85% | 66 to 92% |
 | Splitting rows helps matrices with few rows most | yes | yes: 48 rows 34 times as fast, 1,024 rows 9 times |
+| `rms_norm` | 0.3 to 1 ms | 0.7 ms |
+| One token after part 2 | 31 to 33 ms | **35.5 ms**, slower than predicted |
+
+The last prediction was wrong because we did not expect the lower clock.
 
 ## What we learned
 
 - **Splitting the work is not enough.** The three matrices with the most rows had enough threads already, and `split` even made them slower. Only `wide` made every matrix faster than `simple`. It changes two things at once, the 16-byte loads and the inputs in registers. We did not measure how much each of them contributes.
 - **Small matrices stay slow.** A matrix with 48 rows has 0.14 MB, which the memory delivers in 0.2 µs. The kernel needs 2.9 µs, most of it to start and to finish. Faster loads do not help there. Fewer and larger kernels would.
-- **`rms_norm` is now the largest part.** It still uses one thread for a whole vector and takes 35.3 ms, 53% of a token. It is the next step.
-- **The gaps start to matter.** They take 6.0 ms per token (4.9 ms in step 12), and that is now 9% of the time instead of 2%.
+- **A faster kernel can slow down the others.** They all share one power budget. So the times of single kernels cannot simply be subtracted from each other.
+- **The gaps start to matter.** They take 4.9 ms per token, as in step 12, but that is now 14% of the time instead of 2%.
 - **Measure a kernel in the real model.** The GPU has a cache of 64 MB. Every matrix except the output layer fits into it. In a loop that repeats one matrix, its weights could come from this cache, and the result would be far too good. In the model, 14 GB of other weights are read in between.
 
 ## Check your understanding
@@ -200,8 +237,14 @@ The result is still right: the error of the final scores is 0.0000214 (limit 0.0
    Their order would change from run to run. FP32 additions are rounded, so another order can give another result. We want the same output for the same input.
    </details>
 
-5. The matrix products became almost 8 times as fast, but the engine only about 3 times. Why?
+5. In part 1, the matrix products became almost 8 times as fast, but the engine only about 3 times. Why?
    <details><summary>Answer</summary>
 
    The other 43 to 45 ms of a token stayed about the same. Before, they were 20% of the time, and now they are two thirds. This is Amdahl's law: the part that you do not improve limits the total gain.
+   </details>
+
+6. Why does `rms_norm` need a barrier, but `residual_add` does not?
+   <details><summary>Answer</summary>
+
+   In `residual_add`, every thread needs only its own numbers. In `rms_norm`, every thread needs the sum over all numbers. The barrier makes sure that all parts of the sum are there.
    </details>

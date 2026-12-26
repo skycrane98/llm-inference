@@ -11,6 +11,7 @@ namespace llm {
 
 // Each of these starts one kernel. register.cu lists their parameters.
 void rms_norm_simple(const KernelArgs& args, cudaStream_t stream);
+void rms_norm_parallel(const KernelArgs& args, cudaStream_t stream);
 void int4_matvec_simple(const KernelArgs& args, cudaStream_t stream);
 void int4_matvec_split(const KernelArgs& args, cudaStream_t stream);
 void int4_matvec_wide(const KernelArgs& args, cudaStream_t stream);
@@ -18,10 +19,19 @@ void silu_gate_simple(const KernelArgs& args, cudaStream_t stream);
 void residual_add_simple(const KernelArgs& args, cudaStream_t stream);
 
 constexpr int kThreadsPerBlock = 256;
+constexpr std::size_t kWarp = 32;  // threads that run in step
 
 // Blocks needed for this many threads. The last block usually has threads without work.
 inline int blocks_for(std::size_t threads) {
     return static_cast<int>((threads + kThreadsPerBlock - 1) / kThreadsPerBlock);
+}
+
+// Adds up one number of each of the 32 threads of a warp. Every thread gets the result.
+inline __device__ float warp_sum(float value) {
+    for (int distance = kWarp / 2; distance > 0; distance /= 2) {
+        value += __shfl_xor_sync(0xffffffff, value, distance);
+    }
+    return value;
 }
 
 // A kernel that gets arrays of the wrong size reads foreign memory and returns wrong numbers
