@@ -46,7 +46,11 @@ __global__ void int4_matmul_kernel(const float* x, const uint4* codes, const __h
     const bool has_token = my_token < tokens;
     const std::size_t part_row =
         blockIdx.x % row_tiles * kTileRows + thread / kPartsOfTokens * kPartRows;
-    const int part_token = thread % kPartsOfTokens * kPartTokens;
+    // A thread takes 4 neighbouring tokens, then the next 4 after those of the other threads, and
+    // so on. The threads of a warp then read 128 neighbouring bytes at once. With 16 neighbours for
+    // each thread, they would wait for the same few banks of the shared memory.
+    const int part_token = thread % kPartsOfTokens * 4;
+    constexpr int kStep = 4 * kPartsOfTokens;
 
     float sums[kPartRows][kPartTokens];
 #pragma unroll
@@ -61,7 +65,7 @@ __global__ void int4_matmul_kernel(const float* x, const uint4* codes, const __h
     for (std::size_t group = 0; group < groups; ++group) {
         const float* from = x + my_token * columns + group * kGroup;
 #pragma unroll
-        for (int c = 0; c < kGroup; c += 4) {
+        for (int c = 0; c < kGroup && thread < kTileTokens; c += 4) {
             const float4 four =
                 has_token ? *reinterpret_cast<const float4*>(from + c) : make_float4(0, 0, 0, 0);
             inputs[c][thread] = four.x;
@@ -88,7 +92,8 @@ __global__ void int4_matmul_kernel(const float* x, const uint4* codes, const __h
             float input[kPartTokens];
 #pragma unroll
             for (int t = 0; t < kPartTokens; t += 4) {
-                const float4 four = *reinterpret_cast<const float4*>(&inputs[c][part_token + t]);
+                const float4 four =
+                    *reinterpret_cast<const float4*>(&inputs[c][part_token + t / 4 * kStep]);
                 input[t] = four.x;
                 input[t + 1] = four.y;
                 input[t + 2] = four.z;
@@ -110,7 +115,8 @@ __global__ void int4_matmul_kernel(const float* x, const uint4* codes, const __h
     for (int t = 0; t < kPartTokens; ++t) {
 #pragma unroll
         for (int r = 0; r < kPartRows; ++r) {
-            const std::size_t token = first_token + part_token + t, row = part_row + r;
+            const std::size_t token = first_token + part_token + t / 4 * kStep + t % 4,
+                              row = part_row + r;
             if (token < tokens && row < rows) {
                 out[token * rows + row] = sums[r][t];
             }
