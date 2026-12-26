@@ -10,7 +10,7 @@ Qwen3.8-27B now runs in our PyTorch model, completely on the GPU of a 24 GB lapt
 
 The CUDA kernels will only work with INT4 weights. To test them, we need three things: the weights in a format that suits a kernel, a slow but correct model that uses them, and proof that this model is correct.
 
-The model from step 05 was only checked with BF16 weights and the small 0.8B. The 27B in BF16 does not fit on the GPU, so its INT4 version is the only one that this project uses.
+The model from step 05 has not been checked with the real weights of the 27B. In BF16 they do not fit on the GPU, so the INT4 version is the only one that this project uses.
 
 ## The idea
 
@@ -36,7 +36,7 @@ A group takes 16 bytes of codes and 2 bytes for the scale, together 18 instead o
 
 llama.cpp calls this format Q4_0, and published files of the 27B exist. We convert such a file, and only **move** its codes and scales. If we calculated them again, every difference to another engine would have two possible causes: the weights or the calculation. With identical weights, only the calculation is left.
 
-The published files keep some matrices in more exact formats. In the 27B these are 153 of 498: the output layer, the output projection of every DeltaNet layer, 8 MLP matrices, and the small ones for beta and decay. In the 0.8B it is only the embedding. `llama-quantize`, a program of llama.cpp, turns them into Q4_0 too. Then one INT4 kernel is enough. The matrices that were already Q4_0 stay identical, byte for byte. What this costs is measured below.
+The published files keep some matrices in more exact formats. In the 27B these are 153 of 498: the output layer, the output projection of every DeltaNet layer, 8 MLP matrices, and the small ones for beta and decay. `llama-quantize`, a program of llama.cpp, turns them into Q4_0 too. Then one INT4 kernel is enough. The matrices that were already Q4_0 stay identical, byte for byte. What this costs is measured below.
 
 ### What llama.cpp changed
 
@@ -71,21 +71,21 @@ INT4 is only how weights are **stored**. A product unpacks them and calculates i
 
 ## How the limits were chosen
 
-The error is calculated as in [step 05](05-reference-deltanet.md#how-the-error-is-calculated), on the same texts. The tables show the worst layer. For the 0.8B it is also the worst of all seven texts. The 27B is slow and gets only the longest text, "all".
+The error is calculated as in [step 05](05-reference-deltanet.md#how-the-error-is-calculated), on the longest text from there, "all", with 1,074 tokens. The tables show the worst layer.
 
 ### What correct versions differ by
 
 "Other order" adds the numbers of every sum in another order, as a CUDA kernel will.
 
-| | 0.8B, our order | 0.8B, other order | 27B, our order | 27B, other order | Limit |
-|---|---|---|---|---|---|
-| Norm | 0 | 0.0000011 | 0 | 0.0000013 | **0.00005** |
-| MLP | 0 | 0.0000013 | 0.0000014 | 0.0000015 | **0.00005** |
-| DeltaNet output | 0.0000016 | 0.0000019 | 0.0000018 | 0.0000021 | **0.00005** |
-| DeltaNet memory | 0.0000055 | 0.0000056 | 0.0000060 | 0.0000060 | **0.00005** |
-| DeltaNet convolution inputs | 0.0000007 | 0.0000007 | 0.0000008 | 0.0000008 | **0.00005** |
-| Attention | 0.00066 | 0.00066 | 0.00038 | 0.00038 | **0.0015** |
-| Final scores | 0.00033 | 0.00033 | 0.00036 | 0.00042 | **0.0012** |
+| | Our order | Other order | Limit |
+|---|---|---|---|
+| Norm | 0 | 0.0000013 | **0.00005** |
+| MLP | 0.0000014 | 0.0000015 | **0.00005** |
+| DeltaNet output | 0.0000018 | 0.0000021 | **0.00005** |
+| DeltaNet memory | 0.0000060 | 0.0000060 | **0.00005** |
+| DeltaNet convolution inputs | 0.0000008 | 0.0000008 | **0.00005** |
+| Attention | 0.00038 | 0.00038 | **0.0015** |
+| Final scores | 0.00036 | 0.00042 | **0.0012** |
 
 Attention and the final scores differ more because of the KV cache, which Hugging Face keeps in FP32. With an FP32 cache, our attention differs by at most 0.0000011 and the final scores by 0.0000101.
 
@@ -93,16 +93,11 @@ Attention and the final scores differ more because of the KV cache, which Huggin
 
 | Mistake | Attention | DeltaNet output | MLP | Final scores |
 |---|---|---|---|---|
-| Products rounded to BF16, 0.8B | 0.0049 | 0.0043 | 0.0040 | 0.0093 |
-| The same, 27B | 0.0040 | 0.0033 | 0.0029 | 0.0095 |
-| Weights rounded to BF16, 0.8B | 0.0034 | 0.0024 | 0.0021 | 0.0056 |
-| The same, 27B | 0.0029 | 0.0024 | 0.0024 | 0.0102 |
-| Inputs rounded to INT8, 0.8B | 0.026 | 0.019 | 0.013 | 0.037 |
-| The same, 27B | 0.018 | 0.019 | 0.014 | 0.032 |
-| KV cache in BF16, 0.8B | 0.0043 | no change | no change | 0.0034 |
-| The same, 27B | 0.0032 | no change | no change | 0.0073 |
-| Two weights of a byte exchanged, 0.8B | 5.4 | 5.8 | 1.9 | 1.4 |
-| The same, 27B | 16 | 3.3 | 1.9 | 1.1 |
+| Products rounded to BF16 | 0.0040 | 0.0033 | 0.0029 | 0.0095 |
+| Weights rounded to BF16 | 0.0029 | 0.0024 | 0.0024 | 0.0102 |
+| Inputs rounded to INT8 | 0.018 | 0.019 | 0.014 | 0.032 |
+| KV cache in BF16 | 0.0032 | no change | no change | 0.0073 |
+| Two weights of a byte exchanged | 16 | 3.3 | 1.9 | 1.1 |
 
 The tests find all of them.
 
@@ -110,11 +105,11 @@ The tests find all of them.
 
 | Decision | Reason, with the measurement |
 |---|---|
-| Most limits: 0.00005 | 8 times the largest normal difference (0.0000060). The smallest mistake in these parts is 20 times the limit (0.0010, convolution inputs with weights in BF16). |
-| Attention: 0.0015 | About twice the normal difference (0.00066) and half of the smallest mistake (0.0029). |
-| Final scores: 0.0012 | Almost 3 times the normal difference (0.00042), and a third of the smallest mistake (0.0034). |
-| KV cache in FP16, not BF16 | Both take 2 bytes. BF16 makes the attention error 6 to 8 times as large. |
-| FP32 between the steps | Rounding products to BF16 changes the final scores by 0.009. |
+| Most limits: 0.00005 | 8 times the largest normal difference (0.0000060). The smallest mistake in these parts is 23 times the limit (0.0012, convolution inputs with weights in BF16). |
+| Attention: 0.0015 | 4 times the normal difference (0.00038) and half of the smallest mistake (0.0029). |
+| Final scores: 0.0012 | Almost 3 times the normal difference (0.00042), and a sixth of the smallest mistake (0.0073). |
+| KV cache in FP16, not BF16 | Both take 2 bytes. BF16 makes the attention error 8 times as large. |
+| FP32 between the steps | Rounding products to BF16 changes the final scores by 0.0095. |
 | Weights compared for equality | They are only moved, so no difference is acceptable. |
 
 **These limits are stricter than those for BF16 in steps 04 and 05:** 3 times for attention, 25 times for the final scores and 100 times for DeltaNet. Rounding to BF16 between the steps was the main reason for differences there.
@@ -123,31 +118,31 @@ The tests find all of them.
 
 Hugging Face and our model are both written in PyTorch. llama.cpp is independent of it. We compare the final scores after all 1,074 tokens of "all", with the same INT4 file:
 
-| | 0.8B | 27B |
-|---|---|---|
-| Error of the final scores | 0.0186 | 0.0294 |
-| Same most likely token | 98.8% | 99.4% |
-| KL divergence | 0.00076 | 0.00038 |
+| | Result |
+|---|---|
+| Error of the final scores | 0.0294 |
+| Same most likely token | 99.4% |
+| KL divergence | 0.00038 |
 
 **KL divergence** measures how much two sets of probabilities differ. 0 means identical.
 
-The error is far above our limit, but it has a known reason. llama.cpp rounds the inputs of its products to 8 bits. If our model does the same, its final scores change by 0.0186 (0.8B) and 0.0322 (27B), which is about as much. So this is a check of the whole, not a limit in a test.
+The error is far above our limit, but it has a known reason. llama.cpp rounds the inputs of its products to 8 bits. If our model does the same, its final scores change by 0.0322, which is about as much. So this is a check of the whole, not a limit in a test.
 
 ### What it costs to have every matrix in INT4
 
 llama.cpp ran both files on the same text: the published one with its more exact matrices, and ours with INT4 only. **Perplexity** says how surprised a model is by the real text. Lower is better.
 
-| | 0.8B | 27B |
-|---|---|---|
-| Perplexity, published file | 10.772 | 4.036 |
-| Perplexity, every matrix in INT4 | 11.004 (+2.2%) | 4.100 (+1.6%) |
-| Same most likely token | 92.2% | 95.5% |
+| | Result |
+|---|---|
+| Perplexity, published file | 4.036 |
+| Perplexity, every matrix in INT4 | 4.100 (+1.6%) |
+| Same most likely token | 95.5% |
 
 The model gets slightly worse. The difference is about 3 times its statistical uncertainty, so it is probably real, but one text of 1,074 tokens is too short for a precise number.
 
 ## Run it yourself
 
-You need `ENGINE_MODELS_DIR` and the 0.8B model from [step 04](04-reference-attention.md#run-it-yourself), and about 50 GB of free disk space for all files. If you already have the converted folders `Qwen3.5-0.8B-INT4` and `Qwen3.8-27B-INT4`, start with part 2.
+You need `ENGINE_MODELS_DIR` and the 27B's tokenizer and settings from [step 04](04-reference-attention.md#run-it-yourself), and about 50 GB of free disk space for all files. If you already have the converted folder `Qwen3.8-27B-INT4`, start with part 2.
 
 ### 1. Get the files
 
@@ -157,39 +152,25 @@ You need `ENGINE_MODELS_DIR` and the 0.8B model from [step 04](04-reference-atte
 $llama = "C:\tools\llama.cpp\b13713"
 ```
 
-**The INT4 files**, 0.6 GB and 16.1 GB:
-
-```powershell
-uv run hf download ggml-org/Qwen3.5-0.8B-GGUF Qwen3.5-0.8B-Q4_0.gguf --revision 1c0b5292de5ccd62235595d1557c0d70d46c3d9d --local-dir "$env:ENGINE_MODELS_DIR\Qwen3.5-0.8B-GGUF"
-```
+**The INT4 file**, 16.1 GB:
 
 ```powershell
 uv run hf download unsloth/Qwen3.8-27B-GGUF Qwen3.8-27B-Q4_0.gguf --revision 4af51b3542f775b0a8e4b310bfb3f17e01c306c9 --local-dir "$env:ENGINE_MODELS_DIR\Qwen3.8-27B-GGUF"
 ```
 
-The converter also needs the 27B's settings and tokenizer in the folder `Qwen3.8-27B`: `config.json`, `generation_config.json`, `tokenizer.json`, `tokenizer_config.json` and `chat_template.jinja` from the original model. Its large weight files are not needed.
-
-**Turn the remaining matrices into INT4.** This takes about 20 seconds for the 27B:
-
-```powershell
-& "$llama\llama-quantize.exe" --allow-requantize --pure "$env:ENGINE_MODELS_DIR\Qwen3.5-0.8B-GGUF\Qwen3.5-0.8B-Q4_0.gguf" "$env:ENGINE_MODELS_DIR\Qwen3.5-0.8B-GGUF\Qwen3.5-0.8B-all-INT4.gguf" Q4_0
-```
+**Turn the remaining matrices into INT4.** This takes about 20 seconds:
 
 ```powershell
 & "$llama\llama-quantize.exe" --allow-requantize --pure "$env:ENGINE_MODELS_DIR\Qwen3.8-27B-GGUF\Qwen3.8-27B-Q4_0.gguf" "$env:ENGINE_MODELS_DIR\Qwen3.8-27B-GGUF\Qwen3.8-27B-all-INT4.gguf" Q4_0
 ```
 
-**Convert to our format.** This takes 3 and about 40 seconds:
-
-```powershell
-uv run python -m llm_inference.quant.convert Qwen3.5-0.8B-GGUF/Qwen3.5-0.8B-all-INT4.gguf Qwen3.5-0.8B Qwen3.5-0.8B-INT4
-```
+**Convert to our format.** This takes about 40 seconds:
 
 ```powershell
 uv run python -m llm_inference.quant.convert Qwen3.8-27B-GGUF/Qwen3.8-27B-all-INT4.gguf Qwen3.8-27B Qwen3.8-27B-INT4
 ```
 
-Expected: `405.3 MiB of weights` and `14,437.0 MiB of weights`.
+Expected: `14,437.0 MiB of weights`.
 
 ### 2. Talk to the 27B
 
@@ -211,32 +192,32 @@ The model first writes down its thoughts, then `</think>`, and then the answer. 
 uv run pytest
 ```
 
-Expected: `232 passed`, in 2 to 3 minutes.
+Expected: all pass, in 2 to 3 minutes.
 
 ```powershell
 uv run pytest tests/reference/test_int4_model.py -s
 ```
 
-This shows one line per comparison, such as `27B, all, DeltaNet: worst error 0.0000018, limit 5e-05`.
+This shows one line per comparison, such as `27B, DeltaNet: worst error 0.0000018, limit 5e-05`.
 
 ### 4. Repeat the measurements
 
-Each command also works with `0.8B`, which takes less than a minute. For the 27B, the first two take 3 and 4 minutes, the others about 40 seconds.
+The first two take 3 and 4 minutes, the others about 40 seconds.
 
 ```powershell
-uv run python tests/reference/measure_int4.py rounding 27B
+uv run python tests/reference/measure_int4.py rounding
 ```
 
 ```powershell
-uv run python tests/reference/measure_int4.py mistakes 27B
+uv run python tests/reference/measure_int4.py mistakes
 ```
 
 ```powershell
-uv run python tests/reference/measure_int4.py llama.cpp 27B --llama-cpp $llama
+uv run python tests/reference/measure_int4.py llama.cpp --llama-cpp $llama
 ```
 
 ```powershell
-uv run python tests/reference/measure_int4.py published 27B --llama-cpp $llama
+uv run python tests/reference/measure_int4.py published --llama-cpp $llama
 ```
 
 ```powershell
@@ -262,12 +243,12 @@ uv run python tools/gpu_lock.py release --task 06
 | 27B against llama.cpp, same top token | 99.4% | 99.4% |
 | 27B writes a sensible answer | yes | yes |
 
-The numbers come from parts 2 to 4. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. One more test was added after both runs, so part 3 now expects 232. If you follow this guide on another machine, compare your results with these.
+The numbers come from parts 2 to 4. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. Some tests were added and others removed after both runs, so part 3 now shows another number. If you follow this guide on another machine, compare your results with these.
 
 ## What we learned
 
 - With exact weights and FP32 between the steps, our layers and Hugging Face's agree to about 5 digits. That makes tests strict enough to find a KV cache in the wrong 2-byte format, which no reader would notice in the text.
-- The 0.8B cannot show a mistake in the order of the value heads, because each of its key heads has only one. A small made-up model with three per key head tests this without any download.
+- A mistake in the order of the value heads only shows up if several of them share a key head. A small made-up model with three per key head tests this without any download.
 - A logarithm can have another last bit on the GPU than on the CPU. `A_log` is the only stored number that needs one, so the test calculates it on the CPU on both sides, and can still ask for equality.
 - PyTorch keeps freed GPU memory for itself. After the 27B test, 7 tests of the CUDA runtime found no free memory, although each part of the tests passed alone. The INT4 tests now give the memory back.
 - llama.cpp and PyTorch cannot run in the same process on Windows: both bring the OpenMP library, and the second copy stops the program. The script therefore starts llama.cpp as a program of its own.

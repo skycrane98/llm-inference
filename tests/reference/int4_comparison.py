@@ -27,18 +27,15 @@ LIMITS = {
 }
 SCORES_LIMIT = 0.0012  # all scores of a text together, after all layers
 
-# Our folder, and the GGUF file that it was converted from.
-MODELS = {
-    "0.8B": ("Qwen3.5-0.8B-INT4", "Qwen3.5-0.8B-GGUF/Qwen3.5-0.8B-all-INT4.gguf"),
-    "27B": ("Qwen3.8-27B-INT4", "Qwen3.8-27B-GGUF/Qwen3.8-27B-all-INT4.gguf"),
-}
+MODEL = "Qwen3.8-27B-INT4"
+GGUF = "Qwen3.8-27B-GGUF/Qwen3.8-27B-all-INT4.gguf"  # the file that it was converted from
 
 
-def open_pair(models_dir: Path, name: str, device: str) -> tuple[Int4Checkpoint, HuggingFaceInt4]:
-    folder, gguf = (models_dir / part for part in MODELS[name])
+def open_pair(models_dir: Path, device: str) -> tuple[Int4Checkpoint, HuggingFaceInt4]:
+    folder = models_dir / MODEL
     settings = json.loads((folder / "config.json").read_text(encoding="utf-8"))
     checkpoint = Int4Checkpoint(folder, load_config(folder))
-    return checkpoint, HuggingFaceInt4(gguf, text_config(settings), device)
+    return checkpoint, HuggingFaceInt4(models_dir / GGUF, text_config(settings), device)
 
 
 def compare_layers(

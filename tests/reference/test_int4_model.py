@@ -15,7 +15,15 @@ import pytest
 import torch
 from comparison import read_texts
 from hugging_face_int4 import GgufWeights, HuggingFaceInt4, text_config
-from int4_comparison import LIMITS, MODELS, SCORES_LIMIT, compare_layers, open_pair, our_scores
+from int4_comparison import (
+    GGUF,
+    LIMITS,
+    MODEL,
+    SCORES_LIMIT,
+    compare_layers,
+    open_pair,
+    our_scores,
+)
 from test_layers import relative_error
 
 from llm_inference.model.config import parse_config
@@ -28,8 +36,7 @@ from llm_inference.reference.model import Model
 
 # --- Conversion, with a small made-up file. No downloads needed. ---
 #
-# As in the 27B, 3 value heads share a key head. In the 0.8B every value head has its own, so that
-# model cannot show a mistake in the order of the value heads.
+# As in the 27B, 3 value heads share a key head. A mistake in their order would show up here.
 
 SMALL = {
     "tie_word_embeddings": False,
@@ -222,48 +229,43 @@ def test_a_missing_tensor_is_an_error(small_files, tmp_path):
         Int4Checkpoint(tmp_path / "converted", parse_config(SMALL))
 
 
-# --- The real models ---
+# --- The real 27B ---
 
 
-@pytest.fixture(
-    scope="module",
-    params=[pytest.param(name, marks=[pytest.mark.model, pytest.mark.gpu]) for name in MODELS],
-)
-def pair(request, models_dir):
-    if missing := [part for part in MODELS[request.param] if not (models_dir / part).exists()]:
+@pytest.fixture(scope="module")
+def pair(models_dir):
+    if missing := [part for part in (MODEL, GGUF) if not (models_dir / part).exists()]:
         pytest.skip(f"{missing} not found, see docs/steps/06-int4-weights.md")
-    checkpoint, reference = open_pair(models_dir, request.param, "cuda")
-    folder = models_dir / MODELS[request.param][0]
-    yield request.param, checkpoint, reference, read_texts(ChatTokenizer(folder))
+    yield open_pair(models_dir, "cuda")
     # PyTorch keeps freed memory reserved. After the 27B, nothing would be left for the CUDA tests.
     gc.collect()
     torch.cuda.empty_cache()
 
 
+@pytest.mark.model
+@pytest.mark.gpu
 def test_weights_of_the_real_model(pair):
-    _, checkpoint, reference, _ = pair
+    checkpoint, reference = pair
     assert_same_weights(checkpoint, reference.weights, "cuda")
 
 
-def test_layers_and_scores_of_the_real_model(pair):
+@pytest.mark.model
+@pytest.mark.gpu
+def test_layers_and_scores_of_the_real_model(pair, models_dir):
     """Every layer on the inputs of Hugging Face's layer, then the scores of the whole model."""
-    name, checkpoint, reference, texts = pair
-    # The 27B needs its memory for one text at a time, and a text takes much longer.
-    chosen = ["all"] if name == "27B" else list(texts)
-    expected = {}
-    for text in chosen:
-        errors, scores = compare_layers(checkpoint, reference, texts[text], one_by_one=8)
-        expected[text] = scores.cpu()
-        del scores
-        for kind, limit in LIMITS.items():
-            print(f"\n{name}, {text}, {kind}: worst error {max(errors[kind]):.7f}, limit {limit}")
-            assert max(errors[kind]) <= limit
-        assert len(errors["Norm"]) == 2 * len(errors["MLP"]) == 2 * checkpoint.config.num_layers
-        assert len(errors["Attention"]) + len(errors["DeltaNet"]) == checkpoint.config.num_layers
+    checkpoint, reference = pair
+    # Only the longest text, because each one takes long.
+    tokens = read_texts(ChatTokenizer(models_dir / MODEL))["all"]
+    assert len(tokens) > 1000
+    errors, scores = compare_layers(checkpoint, reference, tokens, one_by_one=8)
+    expected = scores.cpu()
+    del scores
+    for kind, limit in LIMITS.items():
+        print(f"\n27B, {kind}: worst error {max(errors[kind]):.7f}, limit {limit}")
+        assert max(errors[kind]) <= limit
+    assert len(errors["Norm"]) == 2 * len(errors["MLP"]) == 2 * checkpoint.config.num_layers
+    assert len(errors["Attention"]) + len(errors["DeltaNet"]) == checkpoint.config.num_layers
     torch.cuda.empty_cache()
-    model = Model(checkpoint, "cuda")
-    for text in chosen:
-        ours = our_scores(model, texts[text]).cpu()
-        error = relative_error(ours, expected[text])
-        print(f"\n{name}, {text}, final scores: error {error:.7f}, limit {SCORES_LIMIT}")
-        assert error <= SCORES_LIMIT
+    error = relative_error(our_scores(Model(checkpoint, "cuda"), tokens).cpu(), expected)
+    print(f"\n27B, final scores: error {error:.7f}, limit {SCORES_LIMIT}")
+    assert error <= SCORES_LIMIT

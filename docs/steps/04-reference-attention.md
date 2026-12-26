@@ -4,13 +4,15 @@
 
 ## In short
 
-The project can now read a published Qwen model: its settings, weights and tokenizer. It also has the first real layers, written in plain PyTorch: RMSNorm, RoPE, the MLP and gated attention with a KV cache. On real text they give exactly the same bits as Hugging Face's version. Decoding token by token differs by about 0.1%, and this page explains why.
+The project can now read a published Qwen model: its settings, weights and tokenizer. It also has the first real layers, written in plain PyTorch: RMSNorm, RoPE, the MLP and gated attention with a KV cache. On real text they gave exactly the same bits as Hugging Face's version. Decoding token by token differed by about 0.1%, and this page explains why.
+
+> **Changed later:** this step first compared the layers with the real weights of a small model, Qwen3.5-0.8B. The project now works only with the 27B, so those tests are gone. Measurements on this page that name the 0.8B are kept as a record, because they are the reason for the error limits. The code that made them is in [the git history](https://github.com/skycrane98/llm-inference/tree/8918669).
 
 ## The problem
 
 Later steps write the same layers as CUDA kernels. A small mistake in a kernel rarely crashes. The model still writes fluent text, only slightly worse, so reading the output does not reveal it. Every kernel therefore needs a trusted version to compare with, and that version must be simple enough to check by reading.
 
-The target model is Qwen3.8-27B. Its weights are 55.6 GB, too large for quick tests. Qwen has published no smaller 3.8 model, so most tests use Qwen3.5-0.8B, which has the same architecture. Tests at the 27B's exact sizes use random weights.
+The target model is Qwen3.8-27B. Its weights are 55.6 GB, too large for quick tests. The tests of this step therefore use random weights at the 27B's exact sizes. [Step 06](06-int4-weights.md) adds tests with its real weights in INT4.
 
 ## The idea
 
@@ -38,13 +40,13 @@ Example with three tokens, where the comparison gives the scores 2, 1 and 0. Sof
 
 **1. [`config.py`](../../python/llm_inference/model/config.py): settings.** All sizes come from the model's `config.json`. The reader rejects settings that this engine does not support. Ignoring them would be simpler, but could give a model that is wrong without any error.
 
-**2. [`weights.py`](../../python/llm_inference/model/weights.py): weights.** `expected_shapes` lists every tensor the settings imply, and `Checkpoint` compares that list with the files before anything runs. Two details:
+**2. [`weights.py`](../../python/llm_inference/model/weights.py): weights.** `expected_shapes` lists every tensor the settings imply, and `Checkpoint` compares that list with the files before anything runs. Three details:
 
-- Small models reuse the embedding table as output layer ("tied"). The 27B has a separate one. `tensor("lm_head.weight")` works for both.
+- Some models reuse the embedding table as output layer ("tied"). The 27B has a separate one. `tensor("lm_head.weight")` works for both.
 - Tensors are read one at a time. Loading everything at once is simpler, but the 27B needs 55.6 GB.
-- `tensor` returns a copy. Without it, the tensor points into the file, and Windows reserves memory for the whole file for as long as the tensor exists. Six small tensors of the 0.8B, 0.04 GiB together, reserved 9.8 GiB, and loading many of them crashed.
+- `tensor` returns a copy. Without it, the tensor points into the file, and Windows reserves memory for the whole file for as long as the tensor exists. In a test with a small model, six tensors of 0.04 GiB together reserved 9.8 GiB, and loading many of them crashed.
 
-**3. [`tokenizer.py`](../../python/llm_inference/model/tokenizer.py): text to tokens.** Each model brings its own chat template, a small program that formats a conversation. The 27B's template contains a tag, `{% generation %}`, that standard Jinja does not know, so the class `_GenerationTag` adds it. The small models have no `generation_config.json`, so for them the stop tokens come from two other files.
+**3. [`tokenizer.py`](../../python/llm_inference/model/tokenizer.py): text to tokens.** Each model brings its own chat template, a small program that formats a conversation. The 27B's template contains a tag, `{% generation %}`, that standard Jinja does not know, so the class `_GenerationTag` adds it. Some models have no `generation_config.json`. For them, the stop tokens come from two other files.
 
 **4. [`layers.py`](../../python/llm_inference/reference/layers.py): the layers.** Read `RMSNorm`, `MLP`, `rope_tables`, `apply_rope`, `KVCache` and then `GatedAttention`. These lines are easy to get wrong:
 
@@ -53,7 +55,7 @@ Example with three tokens, where the comparison gives the scores 2, 1 and 0. Sof
 - `triu(earlier + 1)` hides later tokens. With a cache, the first new token is not token 0, so the hidden triangle must start further right.
 - Hugging Face's order of operations is kept exactly. As the next section shows, a different order gives slightly different results.
 
-**5. [`test_layers.py`](../../tests/reference/test_layers.py): the comparison.** The test runs Hugging Face's full model on a text, records what goes into and out of every layer, and gives our layer the same input. Comparing one layer at a time matters: in a full model, a small difference in layer 1 grows through all later layers and hides where it started.
+**5. [`test_layers.py`](../../tests/reference/test_layers.py): the comparison.** The test creates one of Hugging Face's layers with random weights, and gives the same weights and the same input to ours. Comparing one layer at a time matters: in a full model, a small difference in layer 1 grows through all later layers and hides where it started.
 
 ## Why results are not always identical
 
@@ -108,7 +110,7 @@ RMSNorm is a single step: it stays in FP32 until the end, and rounds to BF16 onc
 
 ### How the limits were chosen
 
-There is no official standard for this. A limit must be above normal differences, or correct code fails. A CUDA kernel will use the same precision as the reference but add numbers in its own order. So we wrote the layers that way, with the additions shuffled and split into partial sums, and compared them with Hugging Face's. The table shows the worst layer over five texts, on the CPU:
+There is no official standard for this. A limit must be above normal differences, or correct code fails. A CUDA kernel will use the same precision as the reference but add numbers in its own order. So we wrote the layers that way, with the additions shuffled and split into partial sums, and compared them with Hugging Face's. The table shows the worst layer of the 0.8B over five texts, on the CPU:
 
 | Layer | Normal difference | Limit |
 |---|---|---|
@@ -118,11 +120,11 @@ There is no official standard for this. A limit must be above normal differences
 
 The limits are 1.6 to 2.6 times the normal difference. RMSNorm has the smallest margin. Its number comes from adding the squares one by one, which is the least accurate order.
 
-The size of the margin is our choice, and the measurement uses the 0.8B on a CPU. It must be repeated with the real 27B weights, and separately for INT4.
+The size of the margin is our choice. INT4 weights have [limits of their own](06-int4-weights.md#how-the-limits-were-chosen), measured with the real weights of the 27B.
 
 ### What the limits catch
 
-We broke attention on purpose and measured the error (in FP32, so that rounding does not disturb the measurement; worst layer):
+We broke attention on purpose and measured the error with the 0.8B (in FP32, so that rounding does not disturb the measurement; worst layer):
 
 | Mistake | Error | Above the limit of 0.005? |
 |---|---|---|
@@ -140,13 +142,9 @@ The limits also catch a kernel that does not follow the official precision. Keep
 
 ## Run it yourself
 
-### 1. Download the test model
+### 1. Download the tokenizer and settings
 
-You need about 1.8 GB. The model is published by Qwen under the Apache-2.0 license. The second command downloads only the tokenizer and settings of the 27B, about 13 MB.
-
-```powershell
-uv run hf download Qwen/Qwen3.5-0.8B --revision 2fc06364715b967f1860aea9cf38778875588b17 --local-dir C:\models\Qwen3.5-0.8B
-```
+This downloads about 13 MB, without the weights. The model is published by Qwen under the Apache-2.0 license.
 
 ```powershell
 uv run hf download Qwen/Qwen3.8-27B config.json generation_config.json tokenizer.json tokenizer_config.json chat_template.jinja --revision 37561816e66b5b9153b1b64c10968c18c1e6f4a0 --local-dir C:\models\Qwen3.8-27B
@@ -163,14 +161,10 @@ Tell the project where the models are, then **open a new terminal**:
 ### 2. Run the tests
 
 ```powershell
-uv run python tools/gpu_lock.py acquire --task 04
+uv run pytest tests/model
 ```
 
-```powershell
-uv run pytest
-```
-
-Expected: `85 passed`, in about 20 seconds. The kernel tests from step 01 need the finished build (`uv run python tools/build.py`).
+Expected: all pass, in a few seconds. They need neither a GPU nor any weights.
 
 | If you see | Do this |
 |---|---|
@@ -180,16 +174,10 @@ Expected: `85 passed`, in about 20 seconds. The kernel tests from step 01 need t
 ### 3. See the measured errors
 
 ```powershell
-uv run pytest tests/reference -s
+uv run pytest tests/reference/test_layers.py -s
 ```
 
-Expected: `11 passed`, and one line for each comparison, such as `Attention token by token, 0.8B on cuda: worst error 0.001137 over 6 layers, limit 0.005`. Your last digits may differ on other hardware.
-
-```powershell
-uv run python tools/gpu_lock.py release --task 04
-```
-
-Without an NVIDIA GPU or without the models, run `uv run pytest -m "not gpu and not model"`.
+Expected: `4 passed`, and one line for each comparison, such as `Attention, 27B size: worst error 0.000532 over 1 layers, limit 0.005`. Your last digits may differ on other hardware.
 
 ## Record your results
 
@@ -201,14 +189,14 @@ Without an NVIDIA GPU or without the models, run `uv run pytest -m "not gpu and 
 | Attention whole text, 0.8B on cuda | 0.000000 | 0.000000 |
 | Attention token by token, 0.8B on cuda | 0.001137 | 0.001137 |
 
-The numbers come from part 3. Official results recorded on 2026-12-24, on an RTX 5090 Laptop GPU, before one test for the weight loader was added and the limits were made stricter. If you follow this guide on another machine, compare your results with these.
+The numbers come from the tests with the 0.8B, which were removed later. Official results recorded on 2026-12-24, on an RTX 5090 Laptop GPU, before one test for the weight loader was added and the limits were made stricter.
 
 ## What we learned
 
 - BF16 is how results are stored, not how they are calculated. Our first limits came from a comparison with FP32 from start to end, which is not how the model runs. They were 6 to 10 times looser than the ones we use now.
-- Keeping Hugging Face's order of operations gives identical bits, not just close ones. Any difference in the whole-text test now means that something changed.
-- The 0.8B cannot replace the 27B in every test. It has 4 query heads per key/value head and the 27B has 6. In the DeltaNet layers it has as many value heads as key heads, while the 27B has 3 times as many. The next step needs tests at 27B sizes too.
-- The 27B's settings include `output_gate_type: swish`, which the 0.8B does not have. It is another name for the SiLU gate already used in the DeltaNet layers. It does not affect attention, whose gate is a sigmoid.
+- Keeping Hugging Face's order of operations gives identical bits, not just close ones. When a whole text is processed at once, any difference means that something changed.
+- A small model cannot replace the 27B in every test. The 0.8B has 4 query heads per key/value head and the 27B has 6. In the DeltaNet layers the 0.8B has as many value heads as key heads, while the 27B has 3 times as many. A mistake in the sharing could stay hidden, which is one reason why the project tests only the 27B now.
+- The 27B's settings include `output_gate_type: swish`. It is another name for the SiLU gate already used in the DeltaNet layers. It does not affect attention, whose gate is a sigmoid.
 
 ## Check your understanding
 

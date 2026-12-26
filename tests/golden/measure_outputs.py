@@ -16,8 +16,8 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "reference"))
 
-from measure_errors import OtherOrder
 from measure_int4 import MISTAKES, cache_with
+from other_order import OtherOrder
 
 from llm_inference.bench.prompts import build_prompt
 from llm_inference.model.config import load_config

@@ -2,7 +2,7 @@
 
 Try it on a prompt of your own:
 
-    uv run python -m llm_inference.reference.model Qwen3.5-0.8B "Why is the sky blue?"
+    uv run python -m llm_inference.reference.model Qwen3.8-27B-INT4 "Why is the sky blue?"
 """
 
 import argparse
@@ -85,7 +85,7 @@ class Model:
     def new_state(self, max_context: int) -> list[LayerState]:
         dtype = self.embedding.dtype
         # INT4 models calculate in FP32. Only the KV cache is FP16, because it grows with every
-        # token. That changes the final scores of the 0.8B by 0.0001.
+        # token. That changes the final scores by less than 0.0005.
         kv_dtype = torch.float16 if isinstance(self.embedding, Int4Matrix) else dtype
         return [
             KVCache(self.config, max_context, kv_dtype, self.device)

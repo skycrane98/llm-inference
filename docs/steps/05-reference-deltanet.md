@@ -4,7 +4,9 @@
 
 ## In short
 
-The PyTorch model is complete and writes text. This step adds Gated DeltaNet, the layer type that makes up 48 of the 27B's 64 layers, and puts all layers together behind the same interface as every later engine. The outputs, the layer's memory and the final scores match Hugging Face's within limits that a script in this step measures.
+The PyTorch model is complete and writes text. This step adds Gated DeltaNet, the layer type that makes up 48 of the 27B's 64 layers, and puts all layers together behind the same interface as every later engine. The outputs, the layer's memory and the final scores match Hugging Face's within limits that this step measured.
+
+> **Changed later:** the measurements on this page used the real weights of a small model, Qwen3.5-0.8B. The project now works only with the 27B, so the tests with the 0.8B and the script that measured are gone. The tables are kept as a record, because they are the reason for the error limits. The script is in the git history: [`measure_errors.py`](https://github.com/skycrane98/llm-inference/blob/8918669/tests/reference/measure_errors.py).
 
 ## The problem
 
@@ -59,8 +61,8 @@ In the 27B, a layer has 48 tables of 128 × 128 numbers in FP32, which is 3 MiB.
 
 - `GatedRMSNorm` multiplies by `weight`. The ordinary `RMSNorm` multiplies by `1 + weight`.
 - The convolution runs before the split into query, key and value, and SiLU comes after it.
-- `repeat_interleave` gives neighbouring value heads the same key: 1, 1, 1, 2, 2, 2. In the 27B three value heads share a key head. In the 0.8B none do, so only the test at 27B size can find a mistake here.
-- `.to(dtype)` when loading: the 0.8B's files store two kinds of weights in FP32, and Hugging Face rounds them to BF16.
+- `repeat_interleave` gives neighbouring value heads the same key: 1, 1, 1, 2, 2, 2. In the 27B three value heads share a key head, so the test uses the 27B's sizes.
+- `.to(dtype)` when loading: some published models store two kinds of weights in FP32, and Hugging Face rounds them to BF16.
 
 Hugging Face handles a prompt in blocks of 64 tokens, which is faster but takes about 100 more lines. We go token by token, because this version must be easy to check.
 
@@ -69,8 +71,6 @@ Hugging Face handles a prompt in blocks of 64 tokens, which is faster but takes 
 `choose_token` picks the next token. With temperature 0 it takes the highest score. Otherwise it lays all probabilities side by side on a line and sees where a random number falls.
 
 `ReferenceEngine` connects this to the interface from step 01. A **snapshot** is a copy of all states. It is needed because a table cannot go back: the old entries are mixed into it.
-
-**3. [`measure_errors.py`](../../tests/reference/measure_errors.py): the evidence.** It produces every measured number in the next section.
 
 ## How the limits were chosen
 
@@ -85,7 +85,7 @@ Step 04 explains this with an example. All numbers of a layer's output form one 
 
 ### The texts
 
-The texts are fixed and stored in the repo, so that anyone can repeat the measurement:
+The texts are fixed and stored in the repo. [Step 06](06-int4-weights.md) uses "all" for the 27B:
 
 | Name | Tokens | Content | Where |
 |---|---|---|---|
@@ -99,7 +99,7 @@ The texts are fixed and stored in the repo, so that anyone can repeat the measur
 
 ### What two correct versions differ by
 
-A CUDA kernel will add the same numbers in another order. The script imitates this. It runs our layers with every sum shuffled and split into 8 parts, in the same precision: FP32 inside a step, rounded to BF16 once. Inside the norms it adds one number after the other, the least exact order. The reference is Hugging Face's model with the 0.8B's weights. The table shows the worst of the seven texts:
+A CUDA kernel will add the same numbers in another order. The script imitated this. It ran our layers with every sum shuffled and split into 8 parts, in the same precision: FP32 inside a step, rounded to BF16 once. Inside the norms it added one number after the other, the least exact order. The reference was Hugging Face's model with the 0.8B's weights. The table shows the worst of the seven texts:
 
 | | Our order, CPU | Other order, CPU | Our order, GPU | Other order, GPU | Limit |
 |---|---|---|---|---|---|
@@ -112,7 +112,7 @@ Hugging Face's own final scores differ by 0.0203 between CPU and GPU. Our distan
 
 ### What mistakes cause
 
-The script also builds wrong versions on purpose and compares them on the text "mixed", on the GPU:
+The script also built wrong versions on purpose and compared them on the text "mixed", on the GPU:
 
 | Mistake | Output | Memory | Final scores | Found? |
 |---|---|---|---|---|
@@ -151,7 +151,7 @@ The final scores alone would miss the last three. That is why every layer is com
 
 ### Why the GPU differs more
 
-Rounding the exact result of a matrix product to BF16 once gives an error of about 0.0017. Nothing in BF16 can be closer. The script compares PyTorch's products with that best case, using random numbers:
+Rounding the exact result of a matrix product to BF16 once gives an error of about 0.0017. Nothing in BF16 can be closer. The script compared PyTorch's products with that best case, using random numbers:
 
 | Product | Best | GPU, 1 row | GPU, 16 rows | GPU, 128 rows | GPU, 256 rows |
 |---|---|---|---|---|---|
@@ -169,62 +169,15 @@ For later steps this means:
 
 ## Run it yourself
 
-You need the 0.8B model and `ENGINE_MODELS_DIR` from [step 04](04-reference-attention.md#run-it-yourself).
-
-### 1. Talk to the model
+The tests of this step need neither a GPU nor a download:
 
 ```powershell
-uv run python tools/gpu_lock.py acquire --task 05
+uv run pytest tests/reference -m "not model" -s
 ```
 
-```powershell
-uv run python -m llm_inference.reference.model Qwen3.5-0.8B "Why is the sky blue?"
-```
+Expected: `50 passed`, and one line per comparison, such as `DeltaNet, 27B size: worst error 0.000347 over 1 layers, limit 0.005`. Your last digits may differ on other hardware.
 
-Use your own prompt. The answer appears word by word, followed by a line such as `[stop_token: 22 prompt tokens in 0.5 s, 24 generated in 0.9 s]`. The 0.8B is a very small model, so expect simple and sometimes wrong answers. For more varied text, add `--temperature 0.7 --top-p 0.9 --seed 1`. The same seed gives the same text.
-
-### 2. Run the tests
-
-```powershell
-uv run pytest
-```
-
-Expected: `132 passed`, in 1 to 2 minutes. The kernel tests from step 01 need the finished build (`uv run python tools/build.py`).
-
-```powershell
-uv run pytest tests/reference -s
-```
-
-This shows one line per comparison, such as `DeltaNet token by token, 0.8B on cuda: worst error 0.003439 over 18 layers, limit 0.005`.
-
-### 3. Repeat the measurements
-
-```powershell
-uv run python tests/reference/measure_errors.py rounding --device cpu
-```
-
-```powershell
-uv run python tests/reference/measure_errors.py rounding --device cuda
-```
-
-```powershell
-uv run python tests/reference/measure_errors.py mistakes
-```
-
-```powershell
-uv run python tests/reference/measure_errors.py products
-```
-
-The first takes up to 2 minutes, the others less than 1 minute each. The last digits can differ on other hardware.
-
-```powershell
-uv run python tools/gpu_lock.py release --task 05
-```
-
-| If you see | Do this |
-|---|---|
-| `set ENGINE_MODELS_DIR` | Do part 1 of step 04, then open a new terminal |
-| `GPU is locked` | Another job is using the GPU: wait for it, do not delete the lock |
+To talk to the model, you need the 27B's INT4 weights. [Step 06](06-int4-weights.md#2-talk-to-the-27b) shows how.
 
 ## Record your results
 
@@ -236,14 +189,14 @@ uv run python tools/gpu_lock.py release --task 05
 | DeltaNet memory, token by token, 0.8B on cuda | 0.001729 | 0.001729 |
 | Final scores of "all", 0.8B on cuda | 0.012030 | 0.012030 |
 
-The numbers come from part 2. Official results recorded on 2026-12-24, on an RTX 5090 Laptop GPU. If you follow this guide on another machine, compare your results with these.
+The numbers come from the tests with the 0.8B, which were removed later. Official results recorded on 2026-12-24, on an RTX 5090 Laptop GPU.
 
 ## What we learned
 
 - The first version had an error of 0.0045 while its memory matched to 0.000002. That did not fit together, and led to the weights stored in FP32. The error was below the limit we use now, so the test alone would not have found it. Numbers that do not fit together are worth following up, even when a test passes.
 - PyTorch on the GPU is not always the most exact version. The CPU is the better reference.
 - A small error per layer grows: 0.0003 per DeltaNet layer becomes 0.009 to 0.017 in the final scores after all 24 layers (on the CPU). Hugging Face's own versions are just as far apart.
-- The 27B's real weights are still untested. The limits must be measured again with them, and separately for INT4.
+- The 27B's real weights are still untested. [Step 06](06-int4-weights.md) does that in INT4, with limits of its own.
 
 ## Check your understanding
 

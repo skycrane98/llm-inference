@@ -98,7 +98,7 @@ class GatedDeltaNet:
         self.in_proj_a = Linear(weights("in_proj_a.weight"))
         self.in_proj_b = Linear(weights("in_proj_b.weight"))
         self.conv_weight = weights("conv1d.weight")  # [channels, 1, width]
-        # The files of the 0.8B store two of these in FP32. The 27B's are BF16, and Hugging Face
+        # Some published models store two of these in FP32 although the rest is BF16. Hugging Face
         # converts everything to BF16. Keeping FP32 here changes the output by up to 0.5%.
         dtype = self.in_proj_qkv.weight.dtype
         self.decay_speed = weights("A_log").to(dtype).float().exp()

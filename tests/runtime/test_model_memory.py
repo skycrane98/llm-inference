@@ -5,11 +5,10 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
-import torch
 from conftest import QWEN_27B
 
-from llm_inference.model.config import ModelConfig, load_config, parse_config
-from llm_inference.model.weights import EMBEDDING, OUTPUT_LAYER, Checkpoint
+from llm_inference.model.config import ModelConfig, parse_config
+from llm_inference.model.weights import EMBEDDING, OUTPUT_LAYER
 
 pytestmark = pytest.mark.gpu
 
@@ -214,14 +213,3 @@ def test_loading_and_unloading_does_not_leak(runtime, native):
     # 50 leaks of this size would be impossible to miss.
     assert size > 100 * MIB
     assert native.free_gpu_memory() == before
-
-
-@pytest.mark.model
-def test_real_weights_read_back_identical(runtime, models_dir):
-    folder = models_dir / "Qwen3.5-0.8B"
-    memory = runtime.load_bf16(folder, max_context=4096)
-    checkpoint = Checkpoint(folder, load_config(folder))
-    for name in checkpoint.names():
-        stored = checkpoint.tensor(name).to(torch.bfloat16)
-        (array,) = memory.read_back(name)
-        assert torch.equal(runtime.from_bf16_bits(array), stored), name

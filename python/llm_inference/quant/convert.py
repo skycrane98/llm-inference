@@ -189,7 +189,7 @@ def convert(gguf: Path, original: Path, target: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Convert a GGUF file to our INT4 format.")
-    parser.add_argument("gguf", help="for example Qwen3.5-0.8B-GGUF/Qwen3.5-0.8B-all-INT4.gguf")
+    parser.add_argument("gguf", help="for example Qwen3.8-27B-GGUF/Qwen3.8-27B-all-INT4.gguf")
     parser.add_argument("original", help="folder with config.json and the tokenizer")
     parser.add_argument("target", help="folder to create")
     args = parser.parse_args()

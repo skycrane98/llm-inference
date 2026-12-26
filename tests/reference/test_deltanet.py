@@ -7,24 +7,14 @@ To see the measured errors:
 
 import pytest
 import torch
-from comparison import (
-    CONV_INPUTS_LIMIT,
-    DELTANET_LIMIT,
-    MODEL,
-    Recording,
-    hf_deltanet_state,
-    load_hugging_face,
-    read_texts,
-)
+from comparison import CONV_INPUTS_LIMIT, DELTANET_LIMIT, hf_deltanet_state
 from conftest import QWEN_27B
 from test_layers import check, random_input, random_module
 from transformers import DynamicCache
 from transformers.models.qwen3_5 import modeling_qwen3_5 as hf
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 
-from llm_inference.model.config import LINEAR_ATTENTION, load_config, parse_config
-from llm_inference.model.tokenizer import ChatTokenizer
-from llm_inference.model.weights import Checkpoint
+from llm_inference.model.config import parse_config
 from llm_inference.reference.deltanet import (
     DeltaNetState,
     GatedDeltaNet,
@@ -65,9 +55,6 @@ def test_l2_norm_equals_hugging_face():
 
 
 # --- The target model's exact sizes, with random weights. No downloads needed. ---
-#
-# In the 0.8B model every value head has its own key head, in the 27B three share one. Testing only
-# the small model would miss a mistake in the sharing.
 
 
 @pytest.fixture(scope="module")
@@ -90,54 +77,17 @@ def test_deltanet_at_27b_size(hf_config_27b, prompt):
     check("DeltaNet conv inputs, 27B size", [(state.conv_inputs, conv_inputs)], CONV_INPUTS_LIMIT)
 
 
-# --- Every DeltaNet layer of the real 0.8B model, on inputs from real text. ---
+def test_weights_stored_in_fp32_are_rounded_to_bf16():
+    # Some published models store these two in FP32. Forgetting to round them gives an error just
+    # below the limit, so it needs its own test.
+    stored = torch.tensor([1.001, 2.003])
+    assert not torch.equal(stored.bfloat16().float(), stored)
 
+    def weights(name: str) -> torch.Tensor:
+        in_fp32 = name in ("norm.weight", "dt_bias")
+        return stored if in_fp32 else torch.ones(2, 2, dtype=torch.bfloat16)
 
-@pytest.fixture(scope="module")
-def checkpoint(models_dir):
-    return Checkpoint(models_dir / MODEL, load_config(models_dir / MODEL))
-
-
-@pytest.fixture(scope="module", params=["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
-def recording(request, models_dir):
-    model = load_hugging_face(models_dir / MODEL, request.param)
-    return Recording(model, read_texts(ChatTokenizer(models_dir / MODEL))["mixed"])
-
-
-def layer_from(checkpoint, index: int, device) -> GatedDeltaNet:
-    return GatedDeltaNet(
-        checkpoint.config,
-        lambda name: checkpoint.tensor(f"layers.{index}.linear_attn.{name}", device),
-    )
-
-
-@pytest.mark.model
-@pytest.mark.parametrize("cached", [False, True], ids=["whole text", "token by token"])
-def test_deltanet_layers(recording, checkpoint, cached):
-    outputs, memories, conv_inputs = [], [], []
-    for index, layer_type in enumerate(checkpoint.config.layer_types):
-        if layer_type == LINEAR_ATTENTION:
-            x, reference = recording.parts[f"layers.{index}.linear_attn"]
-            layer = layer_from(checkpoint, index, x.device)
-            state = DeltaNetState(checkpoint.config, x.dtype, x.device)
-            ours = run(layer, x, state, prompt=len(x) // 2 if cached else len(x))
-            memory, conv = recording.deltanet_state(index)
-            outputs.append((ours, reference))
-            memories.append((state.memory, memory))
-            conv_inputs.append((state.conv_inputs, conv))
-    assert len(outputs) == 18
-    how = f"{'token by token' if cached else 'whole text'}, 0.8B on {x.device.type}"
-    check(f"DeltaNet {how}", outputs, DELTANET_LIMIT)
-    check(f"DeltaNet memory {how}", memories, DELTANET_LIMIT)
-    check(f"DeltaNet conv inputs {how}", conv_inputs, CONV_INPUTS_LIMIT)
-
-
-@pytest.mark.model
-def test_weights_stored_in_fp32_are_rounded_to_bf16(checkpoint):
-    # Forgetting this gives an error of 0.0045, just below the limit, so it needs its own test.
-    name = "layers.0.linear_attn.norm.weight"
-    stored = checkpoint.tensor(name)
-    assert stored.dtype == torch.float32
-    layer = layer_from(checkpoint, 0, "cpu")
-    assert torch.equal(layer.norm.weight, stored.bfloat16())
-    assert layer.dt_bias.dtype == torch.bfloat16
+    layer = GatedDeltaNet(parse_config(QWEN_27B), weights)
+    for rounded in (layer.norm.weight, layer.dt_bias):
+        assert rounded.dtype == torch.bfloat16
+        assert torch.equal(rounded, stored.bfloat16())

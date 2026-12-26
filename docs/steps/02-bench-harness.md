@@ -192,14 +192,10 @@ The fake engine shows that the runner works. Its speed means nothing, so the res
 uv run python -m llm_inference.bench engine --task 02 --power-mode "NAME" --backend fake --output build/trial
 ```
 
-With the 0.8B model from [step 04](04-reference-attention.md#run-it-yourself), in about 45 seconds:
+Draw it as a chart:
 
 ```powershell
-uv run python -m llm_inference.bench engine --task 02 --power-mode "NAME" --backend reference --model Qwen3.5-0.8B --output build/trial
-```
-
-```powershell
-uv run python -m llm_inference.bench chart --model Qwen3.5-0.8B --results build/trial --output build/trial/speed.svg
+uv run python -m llm_inference.bench chart --model none --results build/trial --output build/trial/speed.svg
 ```
 
 Open `build/trial/speed.svg` in a browser. It has one bar for now. Later steps add theirs.
@@ -244,7 +240,6 @@ The measured speeds in GB/s are not affected. Our headline numbers compare with 
 
 - **Reading reaches about 96% of the theoretical speed.** Memory chips regularly pause to refresh their contents, so 100% is not possible. The ceiling for our engine is therefore about 4% lower than the data sheet suggests.
 - **Copying reaches only about 86%.** A likely reason is that the memory lines are shared by both directions, and switching between reading and writing costs time. We did not measure this separately. It matters later, because the DeltaNet layers read **and** write their memory for every token.
-- **The PyTorch model is far from its ceiling.** In the trial, the 0.8B wrote 41 tokens per second at an average of 95 W, while the bandwidth test used 157 W. The GPU was not working at its limit.
 - **Bytes per token are not filled in yet.** The engine interface does not report them, so engine results have no bandwidth use for now. The step that measures the INT4 model adds them.
 
 ## Check your understanding
