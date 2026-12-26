@@ -1,4 +1,4 @@
-"""Compares our tokenizer with Hugging Face's, for the test model and the target model."""
+"""Compares our tokenizer with Hugging Face's, with the files of the 27B."""
 
 import pytest
 from conftest import SAMPLE_TEXT
@@ -9,9 +9,9 @@ from llm_inference.model.tokenizer import ChatTokenizer
 pytestmark = pytest.mark.model
 
 
-@pytest.fixture(scope="module", params=["Qwen3.5-0.8B", "Qwen3.8-27B"])
-def tokenizers(request, models_dir):
-    folder = models_dir / request.param
+@pytest.fixture(scope="module")
+def tokenizers(models_dir):
+    folder = models_dir / "Qwen3.8-27B"
     return ChatTokenizer(folder), AutoTokenizer.from_pretrained(folder)
 
 
@@ -64,7 +64,7 @@ def test_chat_format_matches(tokenizers, chat, options):
     assert ours.format_chat(chat, **options) == expected
 
 
-def test_stop_tokens_are_the_same_for_all_models(tokenizers):
+def test_stop_tokens(tokenizers):
     ours, reference = tokenizers
     names = ["<|im_end|>", "<|endoftext|>"]
     assert ours.stop_tokens == set(reference.convert_tokens_to_ids(names))

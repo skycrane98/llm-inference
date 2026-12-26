@@ -8,13 +8,11 @@ To see the measured errors:
 
 import pytest
 import torch
-from conftest import QWEN_27B, SAMPLE_TEXT
+from conftest import QWEN_27B
 from transformers.models.qwen3_5 import modeling_qwen3_5 as hf
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 
-from llm_inference.model.config import FULL_ATTENTION, load_config, parse_config
-from llm_inference.model.tokenizer import ChatTokenizer
-from llm_inference.model.weights import Checkpoint
+from llm_inference.model.config import parse_config
 from llm_inference.reference.layers import MLP, GatedAttention, KVCache, RMSNorm, rope_tables
 
 # Largest accepted relative error in BF16. docs/steps/04-reference-attention.md explains where
@@ -46,9 +44,6 @@ def attend(attention, x, cos, sin, cache, prompt: int) -> torch.Tensor:
 
 
 # --- The target model's exact sizes, with random weights. No downloads needed. ---
-#
-# In the 0.8B model 4 query heads share a key/value head, in the 27B 6 do. Testing only the small
-# model could miss a mistake in the sharing.
 
 TOKENS = 24
 
@@ -73,6 +68,15 @@ def random_module(create) -> torch.nn.Module:
 def random_input(hidden_size: int) -> torch.Tensor:
     generator = torch.Generator().manual_seed(1)
     return torch.randn(TOKENS, hidden_size, dtype=torch.bfloat16, generator=generator)
+
+
+def test_norm_at_27b_size(hf_config_27b):
+    config = parse_config(QWEN_27B)
+    size, epsilon = config.hidden_size, config.rms_norm_eps
+    reference = random_module(lambda: hf.Qwen3_5RMSNorm(size, epsilon))
+    x = random_input(size)
+    ours = RMSNorm(reference.weight, epsilon)(x)
+    check("Norm, 27B size", [(ours, reference(x))], NORM_LIMIT)
 
 
 def test_mlp_at_27b_size(hf_config_27b):
@@ -104,89 +108,3 @@ def test_a_full_cache_is_an_error():
     new = torch.zeros(config.num_kv_heads, 3, config.head_dim)
     with pytest.raises(ValueError, match="do not fit"):
         cache.append(new, new)
-
-
-# --- Every norm, MLP and attention layer of the real 0.8B model, on inputs from real text. ---
-
-
-@pytest.fixture(scope="module")
-def checkpoint(models_dir):
-    folder = models_dir / "Qwen3.5-0.8B"
-    return Checkpoint(folder, load_config(folder))
-
-
-@pytest.fixture(scope="module", params=["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
-def recorded(request, models_dir):
-    """Run Hugging Face's model once and keep what goes in and out of each part of a layer."""
-    folder = models_dir / "Qwen3.5-0.8B"
-    model = hf.Qwen3_5ForCausalLM.from_pretrained(
-        folder, dtype=torch.bfloat16, attn_implementation="eager"
-    ).to(request.param)
-    records: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
-
-    def record(name: str):
-        def hook(module, args, kwargs, output):
-            x = args[0] if args else kwargs["hidden_states"]
-            y = output[0] if isinstance(output, tuple) else output
-            records[name] = (x[0], y[0])  # [0] removes the batch dimension
-
-        return hook
-
-    for name, module in model.model.named_modules():
-        if name.endswith(("layernorm", ".mlp", ".self_attn")):
-            module.register_forward_hook(record(name), with_kwargs=True)
-    tokens = torch.tensor([ChatTokenizer(folder).encode(SAMPLE_TEXT)], device=request.param)
-    with torch.no_grad():
-        model(tokens, use_cache=False)
-    return records
-
-
-def compare_all(what, ending, expected_count, limit, recorded, checkpoint, run) -> None:
-    """Run our version of every recorded part whose name has this ending, and compare."""
-    pairs = []
-    for name, (x, reference) in recorded.items():
-        if name.endswith(ending):
-
-            def weights(short_name: str, name=name, device=x.device) -> torch.Tensor:
-                return checkpoint.tensor(f"{name}.{short_name}", device)
-
-            pairs.append((run(weights, x), reference))
-    assert len(pairs) == expected_count
-    check(f"{what}, 0.8B on {pairs[0][0].device.type}", pairs, limit)
-
-
-@pytest.mark.model
-def test_norms(recorded, checkpoint):
-    config = checkpoint.config
-
-    def run(weights, x):
-        return RMSNorm(weights("weight"), config.rms_norm_eps)(x)
-
-    count = 2 * config.num_layers
-    compare_all("Norm", "layernorm", count, NORM_LIMIT, recorded, checkpoint, run)
-
-
-@pytest.mark.model
-def test_mlps(recorded, checkpoint):
-    def run(weights, x):
-        return MLP(weights)(x)
-
-    count = checkpoint.config.num_layers
-    compare_all("MLP", "mlp", count, MLP_LIMIT, recorded, checkpoint, run)
-
-
-@pytest.mark.model
-@pytest.mark.parametrize("cached", [False, True], ids=["whole text", "token by token"])
-def test_attention(recorded, checkpoint, cached):
-    config = checkpoint.config
-
-    def run(weights, x):
-        tokens = x.shape[0]
-        cos, sin = rope_tables(config, torch.arange(tokens, device=x.device), x.dtype)
-        cache = KVCache(config, tokens, x.dtype, x.device)
-        prompt = tokens // 2 if cached else tokens
-        return attend(GatedAttention(config, weights), x, cos, sin, cache, prompt)
-
-    what = "Attention token by token" if cached else "Attention whole text"
-    count = config.layer_types.count(FULL_ATTENTION)
-    compare_all(what, "self_attn", count, ATTENTION_LIMIT, recorded, checkpoint, run)

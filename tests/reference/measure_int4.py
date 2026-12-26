@@ -1,17 +1,15 @@
 """Measures how exact the INT4 model is. Results: docs/steps/06-int4-weights.md
 
-    uv run python tests/reference/measure_int4.py rounding 0.8B
-    uv run python tests/reference/measure_int4.py mistakes 0.8B
-    uv run python tests/reference/measure_int4.py llama.cpp 0.8B --llama-cpp FOLDER
-    uv run python tests/reference/measure_int4.py published 0.8B --llama-cpp FOLDER
+    uv run python tests/reference/measure_int4.py rounding
+    uv run python tests/reference/measure_int4.py mistakes
+    uv run python tests/reference/measure_int4.py llama.cpp --llama-cpp FOLDER
+    uv run python tests/reference/measure_int4.py published --llama-cpp FOLDER
 
 "rounding" shows how far two correct versions can be apart. A limit must be above that.
 "mistakes" shows what wrong versions cause. A limit should be below that.
 "llama.cpp" compares our final scores with llama.cpp's, both from the same INT4 numbers.
 "published" shows what it costs to have every matrix in INT4: the published files keep a few in a
 more exact format.
-
-All of them also work with 27B.
 """
 
 import argparse
@@ -28,9 +26,9 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # for conftest
 
 from comparison import read_texts
-from int4_comparison import MODELS, compare_layers, open_pair, our_scores
+from int4_comparison import GGUF, MODEL, compare_layers, open_pair, our_scores
 from llama_cpp_scores import BUILD, run_llama_cpp
-from measure_errors import OtherOrder
+from other_order import OtherOrder
 from test_layers import relative_error
 
 from llm_inference.model.config import load_config
@@ -41,10 +39,7 @@ from llm_inference.reference import model as model_module
 from llm_inference.reference.layers import KVCache
 from llm_inference.reference.model import Model
 
-PUBLISHED = {
-    "0.8B": "Qwen3.5-0.8B-GGUF/Qwen3.5-0.8B-Q4_0.gguf",
-    "27B": "Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_0.gguf",
-}
+PUBLISHED = "Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_0.gguf"
 Change = Callable[[], AbstractContextManager]
 
 
@@ -91,8 +86,8 @@ MISTAKES: dict[str, Change] = {
 }
 
 
-def measure(models_dir: Path, name: str, texts: list[list[int]], what_to_measure: str) -> None:
-    checkpoint, reference = open_pair(models_dir, name, "cuda")
+def measure(models_dir: Path, tokens: list[int], what_to_measure: str) -> None:
+    checkpoint, reference = open_pair(models_dir, "cuda")
     if what_to_measure == "rounding":
         changes, cache_name, cache_type = CORRECT, "FP32", torch.float32
     else:
@@ -101,31 +96,24 @@ def measure(models_dir: Path, name: str, texts: list[list[int]], what_to_measure
     rows = {what: (change, torch.float16, change) for what, change in changes.items()}
     rows[f"KV cache in {cache_name}"] = (nullcontext, cache_type, lambda: cache_with(cache_type))
 
-    layer_errors: dict[str, dict[str, list[float]]] = {what: {} for what in rows}
-    expected = []
-    for tokens in texts:
-        for what, (change, kv_dtype, _) in rows.items():
-            errors, scores = compare_layers(
-                checkpoint, reference, tokens, one_by_one=8, kv_dtype=kv_dtype, change=change
-            )
-            for kind, values in errors.items():
-                layer_errors[what].setdefault(kind, []).extend(values)
-        expected.append(scores.cpu())
+    layer_errors: dict[str, dict[str, list[float]]] = {}
+    for what, (change, kv_dtype, _) in rows.items():
+        layer_errors[what], scores = compare_layers(
+            checkpoint, reference, tokens, one_by_one=8, kv_dtype=kv_dtype, change=change
+        )
+        expected = scores.cpu()  # the same in every row: `change` only affects our code
         del scores
     del reference
     torch.cuda.empty_cache()
 
     kinds = sorted(next(iter(layer_errors.values())))
-    lengths = ", ".join(str(len(tokens)) for tokens in texts)
-    print(f"{name}, worst layer and worst text. Tokens per text: {lengths}")
+    print(f"27B, worst layer, {len(tokens)} tokens")
     print(f"{'':32}" + "".join(f"{kind:>22}" for kind in kinds) + f"{'Final scores':>22}")
     model = Model(checkpoint, "cuda")
     for what, (_, _, change) in rows.items():
-        score_errors = []
-        for tokens, correct in zip(texts, expected, strict=True):
-            with change():
-                score_errors.append(relative_error(our_scores(model, tokens).cpu(), correct))
-        values = [max(layer_errors[what][kind]) for kind in kinds] + [max(score_errors)]
+        with change():
+            score_error = relative_error(our_scores(model, tokens).cpu(), expected)
+        values = [max(layer_errors[what][kind]) for kind in kinds] + [score_error]
         print(f"{what:32}" + "".join(f"{value:22.7f}" for value in values), flush=True)
 
 
@@ -149,34 +137,29 @@ def surprise(scores: np.ndarray, tokens: list[int]) -> torch.Tensor:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Measure how exact the INT4 model is.")
     parser.add_argument("what", choices=["rounding", "mistakes", "llama.cpp", "published"])
-    parser.add_argument("model", choices=list(MODELS))
     parser.add_argument("--llama-cpp", type=Path, help=f"folder with llama.dll of build {BUILD}")
     args = parser.parse_args()
     if "ENGINE_MODELS_DIR" not in os.environ:
         parser.error("set ENGINE_MODELS_DIR to the folder with the downloaded models")
     torch.set_grad_enabled(False)
     models_dir = Path(os.environ["ENGINE_MODELS_DIR"])
-    texts = read_texts(ChatTokenizer(models_dir / MODELS[args.model][0]))
-    tokens = texts["all"]
+    tokens = read_texts(ChatTokenizer(models_dir / MODEL))["all"]
     if args.what in ("rounding", "mistakes"):
-        # The 27B is slow, so it gets only the longest text.
-        measured = [tokens] if args.model == "27B" else list(texts.values())
-        measure(models_dir, args.model, measured, args.what)
+        measure(models_dir, tokens, args.what)
         return
     if not args.llama_cpp:
         parser.error("--llama-cpp is needed here")
 
-    all_int4 = models_dir / MODELS[args.model][1]
-    b = run_llama_cpp(args.llama_cpp, all_int4, tokens)
+    b = run_llama_cpp(args.llama_cpp, models_dir / GGUF, tokens)
     if args.what == "llama.cpp":
-        folder = models_dir / MODELS[args.model][0]
+        folder = models_dir / MODEL
         model = Model(Int4Checkpoint(folder, load_config(folder)), "cuda")
         a = our_scores(model, tokens).cpu().numpy()
         names = "ours", "llama.cpp"
     else:
-        a = run_llama_cpp(args.llama_cpp, models_dir / PUBLISHED[args.model], tokens)
+        a = run_llama_cpp(args.llama_cpp, models_dir / PUBLISHED, tokens)
         names = "published file", "every matrix in INT4"
-    print(f"{args.model}, {len(tokens)} tokens: {names[0]} against {names[1]}")
+    print(f"27B, {len(tokens)} tokens: {names[0]} against {names[1]}")
     print(compare_scores(a, b))
     losses = [surprise(scores, tokens) for scores in (a, b)]
     for label, loss in zip(names, losses, strict=True):

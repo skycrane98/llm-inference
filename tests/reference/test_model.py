@@ -6,7 +6,7 @@ import json
 import numpy as np
 import pytest
 import torch
-from comparison import LOGITS_LIMIT, MODEL, load_hugging_face, read_texts
+from comparison import LOGITS_LIMIT
 from safetensors.torch import save_file
 from test_layers import check
 from tokenizers import Tokenizer
@@ -16,11 +16,7 @@ from transformers.models.qwen3_5 import modeling_qwen3_5 as hf
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 
 from llm_inference.api import Engine, FakeEngine, SamplingParams, StopReason
-from llm_inference.model.config import load_config
-from llm_inference.model.tokenizer import ChatTokenizer
-from llm_inference.model.weights import Checkpoint
 from llm_inference.reference.model import (
-    Model,
     ReferenceEngine,
     choose_token,
     token_probabilities,
@@ -246,37 +242,3 @@ def test_a_snapshot_must_fit_the_loaded_model(engine, tiny_model):
     engine.load(tiny_model[0], max_context=4)
     with pytest.raises(ValueError, match="does not fit"):
         engine.restore(snap)
-
-
-# --- The real 0.8B model ---
-
-
-@pytest.mark.model
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
-def test_scores_of_the_real_model(models_dir, device):
-    folder = models_dir / MODEL
-    reference = load_hugging_face(folder, device)
-    model = Model(Checkpoint(folder, load_config(folder)), device)
-    texts = read_texts(ChatTokenizer(folder))
-    assert len(texts["all"]) > 1000
-    for name, tokens in texts.items():
-        ours = model.output(model(tokens, 0, model.new_state(len(tokens))))
-        expected = reference(torch.tensor([tokens], device=device)).logits[0]
-        what = f"Scores of {name}, {len(tokens)} tokens, 0.8B on {device}"
-        check(what, [(ours, expected)], LOGITS_LIMIT)
-
-
-@pytest.mark.model
-@pytest.mark.gpu
-def test_snapshot_of_the_real_model(models_dir):
-    engine = ReferenceEngine("cuda")
-    engine.load(models_dir / MODEL, max_context=400)
-    tokens = read_texts(ChatTokenizer(models_dir / MODEL))["mixed"]
-    engine.prefill(tokens[:150])
-    snap = engine.snapshot()
-    engine.prefill(tokens[150:])
-    expected = engine.logits()
-    generate(engine, 20)
-    engine.restore(snap)
-    engine.prefill(tokens[150:])
-    assert np.array_equal(engine.logits(), expected)

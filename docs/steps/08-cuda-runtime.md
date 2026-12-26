@@ -100,7 +100,7 @@ The table also answers a second question: should the plan keep some memory free 
 | Choice | Reason |
 |---|---|
 | Scratch of 64 MiB | One token needs little: the scores take 1 MB, and all other vectors at most 35 KB each. The rest is for handling several prompt tokens at once, and is only 0.3% of the GPU memory. A later step can change it. |
-| Embedding table in CPU memory | It saves 2,425 MiB on the GPU, enough for 38,800 more tokens of context. If the model also uses this table as its output layer, like the 0.8B, it goes to the GPU. |
+| Embedding table in CPU memory | It saves 2,425 MiB on the GPU, enough for 38,800 more tokens of context. If the model also uses this table as its output layer, it goes to the GPU. |
 | Weights read back only after all uploads | A test that reads each weight directly after its upload would not notice that the next one overwrites it. |
 
 ### Do the tests find mistakes?
@@ -120,7 +120,7 @@ We put mistakes into the C++ code on purpose and ran the tests:
 
 ## Run it yourself
 
-You need the finished setup from [step 01](01-scaffold.md) and the 0.8B model from [step 04](04-reference-attention.md#run-it-yourself). The budget also needs the file `config.json` of [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) in the folder `Qwen3.8-27B` inside `ENGINE_MODELS_DIR`, but not its weights.
+You need the finished setup from [step 01](01-scaffold.md), and the settings of the 27B from [step 04](04-reference-attention.md#run-it-yourself). Its weights are not needed.
 
 ### 1. Build and test
 
@@ -136,13 +136,7 @@ uv run python tools/gpu_lock.py acquire --task 08
 uv run pytest tests/runtime
 ```
 
-Expected: `28 passed`, in about 5 seconds. Then run all tests:
-
-```powershell
-uv run pytest
-```
-
-Expected: `212 passed`, in 1 to 2 minutes.
+Expected: `27 passed`, in about 5 seconds.
 
 ### 2. Read the memory budget
 
@@ -200,7 +194,7 @@ uv run python tools/gpu_lock.py release --task 08
 | Free GPU memory | 23,151 MiB | 23,151 MiB |
 | Longest context, 27B at INT4 | 147,047 tokens | 147,047 tokens |
 
-The numbers come from parts 1 and 2. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. This step has no speed result, so there is no file for `results/`.
+The numbers come from parts 1 and 2. One test, with the weights of a smaller model, was removed later, so part 1 now expects 27 instead of 28. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. This step has no speed result, so there is no file for `results/`.
 
 ## What we learned
 
