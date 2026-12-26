@@ -212,15 +212,15 @@ uv run python tools/gpu_lock.py release --task 10
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| Attention tests | 104 passed | not measured |
-| All tests | 371 passed | not measured |
-| Layer 3, 300 tokens: output, worst token | 0.0000108 | not measured |
-| Layer 31, 64 tokens: output, worst token | 0.0000708 | not measured |
-| `softmax`, 4,096 tokens | 866 µs | not measured |
-| `softmax`, 32,768 tokens | 7,023 µs | not measured |
-| `attention_scores`, 32,768 tokens | 940 µs | not measured |
+| Attention tests | 104 passed | 104 passed |
+| All tests | 371 passed | 371 passed |
+| Layer 3, 300 tokens: output, worst token | 0.0000108 | 0.0000108 |
+| Layer 31, 64 tokens: output, worst token | 0.0000708 | 0.0000708 |
+| `softmax`, 4,096 tokens | 866 µs | 866 µs |
+| `softmax`, 32,768 tokens | 7,023 µs | 7,023 µs |
+| `attention_scores`, 32,768 tokens | 940 µs | 940 µs |
 
-The numbers come from parts 2 and 3. This step has no file for `results/`.
+The numbers come from parts 2 and 3. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. This step has no file for `results/`.
 
 ## What we learned
 
