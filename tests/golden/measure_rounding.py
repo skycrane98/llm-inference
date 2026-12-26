@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 from measure_perplexity import FOLDER, read_tokens
 
-from llm_inference.cuda import CudaEngine
+from llm_inference.cuda import NEWEST_VARIANT, CudaEngine
 
 STEP = 10  # the engine processes fewer tokens one at a time
 
@@ -42,7 +42,7 @@ def main() -> None:
     tokens = read_tokens(models_dir)
     exact = collect("gpu-sampling", models_dir, tokens, 1)
     gc.collect()  # two copies of the 27B do not fit into the GPU
-    rounded = collect("batched-prompt", models_dir, tokens, STEP)
+    rounded = collect(NEWEST_VARIANT, models_dir, tokens, STEP)
 
     following = tokens[STEP::STEP]
     surprise = [

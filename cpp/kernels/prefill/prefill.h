@@ -16,5 +16,6 @@ void conv_silu_batch_simple(const KernelArgs& args, cudaStream_t stream);
 void state_steps_simple(const KernelArgs& args, cudaStream_t stream);
 void attention_prepare_batch_simple(const KernelArgs& args, cudaStream_t stream);
 void attention_batch_simple(const KernelArgs& args, cudaStream_t stream);
+void attention_batch_tiles(const KernelArgs& args, cudaStream_t stream);
 
 }  // namespace llm

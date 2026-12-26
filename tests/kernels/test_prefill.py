@@ -289,12 +289,14 @@ def test_attention_prepare_batch(heads, kv_heads, size, tokens, position):
 
 # Around 8 tokens per block and pieces of 32 tokens. The scores are large in the second case: then
 # a few tokens get almost everything, and the largest score changes often.
+@pytest.mark.parametrize("variant", ["simple", "tiles"])
 @pytest.mark.parametrize("size_of_scores", [1, 30])
 @pytest.mark.parametrize(
-    ("tokens", "position"), [(1, 0), (7, 0), (8, 24), (9, 24), (33, 31), (100, 0), (20, 1000)]
+    ("tokens", "position"),
+    [(1, 0), (7, 0), (8, 24), (9, 24), (33, 31), (100, 0), (140, 120), (20, 1000)],
 )
 @pytest.mark.parametrize(("heads", "kv_heads", "size"), HEADS)
-def test_attention_batch(heads, kv_heads, size, tokens, position, size_of_scores):
+def test_attention_batch(heads, kv_heads, size, tokens, position, size_of_scores, variant):
     def reference(queries, key_cache, value_cache, projected, position):
         end = int(position) + tokens
         sharing = heads // kv_heads
@@ -316,7 +318,7 @@ def test_attention_batch(heads, kv_heads, size, tokens, position, size_of_scores
     keys[:, position + tokens :] = values[:, position + tokens :] = 1000
     check_kernel(
         "attention_batch",
-        "simple",
+        variant,
         inputs={
             "queries": random(tokens, heads, size) * size_of_scores,
             "key_cache": keys,
@@ -380,7 +382,7 @@ NUMBERS = {
 }
 
 
-def run_with_sizes(kernel, wrong, numbers):
+def run_with_sizes(kernel, wrong, numbers, variant="simple"):
     def dtype(name):
         if name == "codes" or name == "rounded":
             return torch.uint8
@@ -392,7 +394,7 @@ def run_with_sizes(kernel, wrong, numbers):
 
     sizes = SIZES[kernel] | wrong
     tensors = {name: torch.zeros(size, dtype=dtype(name)) for name, size in sizes.items()}
-    return run_kernel(kernel, "simple", tensors, NUMBERS.get(kernel, {}) | numbers)
+    return run_kernel(kernel, variant, tensors, NUMBERS.get(kernel, {}) | numbers)
 
 
 @pytest.mark.parametrize("kernel", SIZES)
@@ -441,3 +443,13 @@ def test_the_right_sizes_are_accepted(kernel):
 def test_arrays_that_do_not_fit_are_an_error(kernel, wrong, numbers, message):
     with pytest.raises(ValueError, match=message):
         run_with_sizes(kernel, wrong, numbers)
+
+
+def test_tiled_attention_rejects_the_same_arrays():
+    run_with_sizes("attention_batch", {}, {}, "tiles")
+    cache = {"key_cache": (2, 10, 96), "value_cache": (2, 10, 96)}
+    others = {"queries": (3, 4, 96), "projected": (3, 1152), "out": (3, 384)}
+    with pytest.raises(ValueError, match="head size must be 32, 64, 128 or 256"):
+        run_with_sizes("attention_batch", cache | others, {}, "tiles")
+    with pytest.raises(ValueError, match="do not fit"):
+        run_with_sizes("attention_batch", {}, {"position": 8}, "tiles")
