@@ -4,11 +4,11 @@
 
 ## In short
 
-Between its matrices, a DeltaNet layer used 13 small kernels. Now it uses two. They read and write the layer's memory once instead of several times. The engine writes 37.7 tokens per second instead of 30.9, which is 75% of llama.cpp's speed.
+Between its matrices, a DeltaNet layer used 12 small kernels. Now it uses two. They go over the layer's memory less often. The engine writes 37.7 tokens per second instead of 30.9, which is 75% of llama.cpp's speed.
 
 ## The problem
 
-After [step 15](15-opt-fusion.md), a token takes 33.0 ms in the profile. The matrices need 22.8 ms of that. The rest is small kernels and the gaps between them. Of the 1,330 kernels, 624 belong to the small steps of the 48 DeltaNet layers: 13 for each layer.
+After [step 15](15-opt-fusion.md), a token takes 33.0 ms in the profile. The matrices need 22.8 ms of that. The rest is small kernels and the gaps between them. Of the 1,330 kernels, 576 belong to the small steps of the 48 DeltaNet layers: 12 for each layer.
 
 They are slow for three reasons:
 
@@ -41,9 +41,9 @@ found = (decay · S + key · deltaᵀ)ᵀ · query
 | | Reads of the table | Writes of the table | Per layer |
 |---|---|---|---|
 | Four kernels | 4 | 2 | 18.9 MB |
-| One kernel | 1, and 1 more from the cache | 1 | 6.3 MB |
+| One kernel | 2 | 1 | 9.4 MB |
 
-These numbers count what the kernels ask for. We did not measure how much really comes from the GPU's memory, because the profiler for that needs administrator rights. Some of the repeated reads probably came from the GPU's large cache before, too.
+These numbers count what the kernels ask for. The second read of the new kernel comes directly after the first one, and the table of a head has only 64 KB. So it should come from the cache of the core cluster, which has 128 KB. We did not measure how much really comes from the GPU's memory, because the profiler for that needs administrator rights. Before, some of the repeated reads probably came from a cache, too.
 
 The number of bytes that we compare with the memory bandwidth does not change. It always counted one read and one write.
 
@@ -81,7 +81,7 @@ uv run python tools/gpu_lock.py acquire --task 16
 uv run pytest tests/kernels/test_deltanet_kernels.py tests/runtime/test_engine.py -s
 ```
 
-Expected: `148 passed` in one to two minutes. For three layers of the 27B, it prints the errors with the single kernels (`fused: False`) and with the new ones (`fused: True`).
+Expected: `162 passed` in one to two minutes. For three layers of the 27B, it prints the errors with the single kernels (`fused: False`) and with the new ones (`fused: True`).
 
 ### 2. Measure
 
@@ -131,7 +131,7 @@ The matrices are the same as before. They probably became faster because the GPU
 | Average GPU clock | 1,806 MHz | 2,274 MHz | 1,922 MHz |
 | Average power | 127 W | 170 W | 173 W |
 
-The GPU ran at a higher clock and with more power than in step 15. We do not know why the driver allowed that, and we did not measure how much of the gain comes from it. In a short trial, both ran at a lower clock: this step reached 34.9 tokens per second at 1,749 MHz, and step 15 reached 28.8 at 1,571 MHz. We did not keep files of that trial.
+The GPU ran at a higher clock and with more power than in step 15. We do not know why the driver allowed that, and we did not measure how much of the gain comes from it. The profile gives a hint: 1.8 of the 6.2 ms that a token became faster are in the matrices, which did not change. In a short trial, both ran at a lower clock: this step reached 34.9 tokens per second at 1,749 MHz, and step 15 reached 28.8 at 1,571 MHz. We did not keep files of that trial.
 
 ### Accuracy
 
@@ -139,15 +139,15 @@ The GPU ran at a higher clock and with more power than in step 15. We do not kno
 |---|---|---|
 | Final scores of the 27B | 0.0000189 | 0.005 |
 | Memory of layer 0 after 1,074 tokens | 0.0000031 | 0.00005 |
-| The same with the 13 single kernels | 0.0000030 | 0.00005 |
+| The same with the 12 single kernels | 0.0000030 | 0.00005 |
 
 All 32 generated tokens are the same as the saved ones.
 
 ## What we learned
 
 - **Calculating on paper can save a pass over the data.** The formula for `found` looks as if it needs the new table. Written out, it needs only the old one.
-- **Small kernels were not small.** Each of them took only a few microseconds. But 624 of them together, with their gaps, took as long as a quarter of the matrices.
-- **Two ideas for `state_step` did not help.** It takes about 22 µs, and the matching kernel of llama.cpp 8 µs. We let each thread start 16 or 32 reads at once, and we kept the whole table in shared memory. The time stayed between 1.0 and 1.1 ms per token for all versions, so we kept the simplest. If it became as fast as the one of llama.cpp, a token would take 0.7 ms less, or 2.5%.
+- **Small kernels were not small.** Each of them took only a few microseconds. But 576 of them together, with their gaps, took as long as a quarter of the matrices.
+- **Two ideas for `state_step` did not help.** It takes about 22 µs, and the matching kernel of llama.cpp 8 µs. We let each thread start 16 or 32 reads at once, and we kept the whole table in shared memory. In short trials, of which we kept no files, the time stayed between 1.0 and 1.1 ms per token for all versions. So we kept the simplest. If it became as fast as the one of llama.cpp, a token would take 0.7 ms less, or 2.5%.
 
 ## Check your understanding
 

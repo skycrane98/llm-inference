@@ -188,8 +188,9 @@ def test_state_update(heads, key_heads, key_dim, value_dim):
     )
 
 
+@pytest.mark.parametrize("earlier", [1, 3])
 @pytest.mark.parametrize("channels", SIZES)
-def test_conv_silu(channels):
+def test_conv_silu(channels, earlier):
     def reference(x, weight, history):
         inputs = torch.cat((history, x[None]))
         mixed = F.conv1d(inputs.T[None], weight.float(), groups=channels)[0, :, 0]
@@ -200,8 +201,8 @@ def test_conv_silu(channels):
         "simple",
         inputs={
             "x": random(channels),
-            "weight": random(channels, 1, 4, seed=1).bfloat16(),
-            "history": random(3, channels, seed=2),
+            "weight": random(channels, 1, earlier + 1, seed=1).bfloat16(),
+            "history": random(earlier, channels, seed=2),
         },
         outputs={"out": torch.empty(channels)},
         reference=reference,
@@ -235,8 +236,9 @@ def test_state_step(heads, key_heads, key_dim, value_dim):
         "simple",
         inputs={
             "memory": random(heads, key_dim, value_dim),
-            "query": random(key_heads, key_dim, seed=1),
-            "key": random(key_heads, key_dim, seed=2),
+            # Short enough that l2_eps matters.
+            "query": random(key_heads, key_dim, seed=1) * 0.001,
+            "key": random(key_heads, key_dim, seed=2) * 0.001,
             "value": random(heads, value_dim, seed=3),
             "a": random(heads, seed=4),
             "b": random(heads, seed=5),
@@ -246,7 +248,7 @@ def test_state_step(heads, key_heads, key_dim, value_dim):
             "gate": random(heads, value_dim, seed=9),
         },
         outputs={"out": torch.empty(heads, value_dim)},
-        numbers={"l2_eps": L2_EPS, "norm_eps": 1e-6},
+        numbers={"l2_eps": L2_EPS, "norm_eps": 1e-5},
         reference=reference,
         limits={"memory": LIMIT, "out": LIMIT},
     )
@@ -291,6 +293,9 @@ UPDATE = {"memory": (2, 4, 8), "key": (1, 4), "value": (2, 8), "remembered": (2,
     [
         ("conv_step", {"x": (7,), "weight": (8, 1, 4), "history": (3, 8), "out": (8,)}, "channel"),
         ("conv_step", {"x": (8,), "weight": (8, 1, 3), "history": (3, 8), "out": (8,)}, "weight"),
+        ("conv_silu", {"x": (7,), "weight": (8, 1, 4), "history": (3, 8), "out": (8,)}, "channel"),
+        ("conv_silu", {"x": (8,), "weight": (8, 1, 3), "history": (3, 8), "out": (8,)}, "weight"),
+        ("conv_silu", {"x": (8,), "weight": (8, 1, 4), "history": (24,), "out": (8,)}, "history"),
         ("silu", {"x": (8,), "out": (7,)}, "same size"),
         ("sigmoid", {"x": (8,), "out": (7,)}, "same size"),
         ("l2_norm", {"x": (2, 8), "out": (8, 2)}, "shape of x"),
@@ -358,6 +363,11 @@ STEP = {
         ({"memory": (2, 32)}, "memory must"),
         ({"query": (1, 8)}, "key size"),
         ({"key": (2, 4)}, "key size"),
+        ({"memory": (3, 4, 8)}, "value size"),
+        ({"query": (3, 4), "key": (3, 4)}, "serve"),
+        ({"memory": (2, 4, 1025)}, "at most 1024"),
+        ({"a": (1,)}, "per head"),
+        ({"a_log": (3,)}, "per head"),
         ({"value": (1, 8)}, "value size"),
         ({"gate": (2, 4)}, "value size"),
         ({"out": (8, 2)}, "value size"),

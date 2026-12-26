@@ -1,5 +1,5 @@
 // All small kernels of a DeltaNet layer in two. They calculate the same as conv.cu, heads.cu,
-// state.cu and silu_gate, but every array is read only once, and there are 11 fewer launches.
+// state.cu and silu_gate, but go over the state less often, and there are 10 fewer launches.
 
 #include "kernels/deltanet/deltanet.h"
 #include "kernels/linear/linear.h"
@@ -88,7 +88,6 @@ __global__ void state_step_kernel(float* memory, HeadInputs in, float* out, std:
     load_unit(in.key + key_start, key, key_dim, l2_eps, 1.0f, sums);
     load_unit(in.query + key_start, query, key_dim, l2_eps, rsqrtf(static_cast<float>(key_dim)),
               sums);
-    __syncthreads();
     float key_times_query = 0;
     for (std::size_t k = v; k < key_dim; k += blockDim.x) {
         key_times_query += key[k] * query[k];
@@ -115,7 +114,8 @@ __global__ void state_step_kernel(float* memory, HeadInputs in, float* out, std:
         }
         const float delta = (in.value[i] - decay * with_key) * beta;
         found = decay * with_query + key_times_query * delta;
-        // The table of one head is 64 KB in the 27B. It is still in the cluster's own cache.
+        // The table of one head is 64 KB in the 27B. It should still be in the cluster's own cache,
+        // which has 128 KB.
         for (std::size_t k = 0; k < key_dim; ++k) {
             memory[k * value_dim] = decay * memory[k * value_dim] + key[k] * delta;
         }
@@ -153,8 +153,10 @@ void state_step_simple(const KernelArgs& args, cudaStream_t stream) {
     const std::size_t heads = memory[0], key_dim = memory[1], value_dim = memory[2];
     require(value_dim <= 1024, "state_step: at most 1024 numbers per value");
     require(t[1].shape.size() == 2 && t[1].count() > 0 && t[1].shape[1] == key_dim &&
-                t[2].shape == t[1].shape && heads % t[1].shape[0] == 0,
+                t[2].shape == t[1].shape,
             "state_step: query and key must be [key heads, key size]");
+    require(heads % t[1].shape[0] == 0,
+            "state_step: every key head must serve the same number of value heads");
     const std::vector<std::size_t> per_value{heads, value_dim};
     require(t[3].shape == per_value && t[9].shape == per_value && t[10].shape == per_value,
             "state_step: value, gate and out must be [value heads, value size]");
