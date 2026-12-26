@@ -1,6 +1,6 @@
 # Step 12: The complete CUDA engine
 
-**Task:** 12 · **PRs:** [#17](https://github.com/skycrane98/llm-inference/pull/17) (engine), part 2 (speed and profile) · **Previous step:** [11, Gated DeltaNet kernels](11-kernels-deltanet.md)
+**Task:** 12 · **PRs:** [#17](https://github.com/skycrane98/llm-inference/pull/17) (engine), [#18](https://github.com/skycrane98/llm-inference/pull/18) (speed and profile) · **Previous step:** [11, Gated DeltaNet kernels](11-kernels-deltanet.md)
 
 ## In short
 
