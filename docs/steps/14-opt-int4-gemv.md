@@ -1,6 +1,6 @@
 # Step 14: Reading the INT4 weights fast
 
-**Task:** 14 · **PR:** PRLINK · **Previous step:** [12, The complete CUDA engine](12-cuda-decode-loop.md)
+**Task:** 14 · **PR:** [#19](https://github.com/skycrane98/llm-inference/pull/19) · **Previous step:** [12, The complete CUDA engine](12-cuda-decode-loop.md)
 
 Step 13 (removing waits) comes later: the profile of step 12 showed that this one matters far more.
 
