@@ -25,15 +25,13 @@ class KernelGraph {
     // To be called while recording: the arguments of the last kernel change from time to time.
     void mark_last(cudaStream_t stream);
 
-    // Makes the recording ready to launch. It takes a few milliseconds.
+    // Makes the recording ready to launch. This is slow, and needs some GPU memory.
     void prepare();
     // The marked kernels get the arguments of the marked kernels in `changes`, in the same order.
     // A launch that is still running is not affected.
     void update(const KernelGraph& changes);
     // Starts everything and returns without waiting.
     void launch(cudaStream_t stream) const;
-
-    bool is_ready() const { return ready_ != nullptr; }
 
    private:
     cudaGraph_t recording_ = nullptr;

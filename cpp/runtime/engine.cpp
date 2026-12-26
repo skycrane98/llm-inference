@@ -144,6 +144,9 @@ Engine::Engine(ModelMemory& memory, EngineSettings settings)
                      cudaMemcpyHostToDevice),
           "copy the RoPE frequencies");
     reset();
+    if (settings_.use_graph) {
+        prepare_graph(0);  // it needs GPU memory: if there is too little, fail now, not later
+    }
 }
 
 Engine::Matrix Engine::matrix(const std::string& name) const {
@@ -328,23 +331,25 @@ int Engine::add(int token, bool with_scores, const SamplingParams* sampling) {
     look_up(token, x_[0]);
     if (settings_.use_graph) {
         prepare_graph(position_);
-        graph_.launch(stream_.get());
+        graph_->launch(stream_.get());
     } else {
         run_layers();
     }
     if (with_scores) {
         run("rms_norm", {x_.back(), final_norm_, mlp_.normed}, {settings_.norm_eps});
         multiply(output_layer_, mlp_.normed, scores_on_gpu_);
-        if (!settings_.sample_on_gpu) {
-            check(cudaMemcpyAsync(scores_.data(), scores_on_gpu_.data, scores_on_gpu_.bytes(),
-                                  cudaMemcpyDeviceToHost, stream_.get()),
-                  "copy the scores");
-        } else if (sampling != nullptr) {
-            start_choice(*sampling, position_ + 1);
-        }
     }
     if (settings_.use_graph && position_ + 1 < memory_.plan().max_context) {
-        prepare_graph(position_ + 1);  // while the GPU is busy, so it costs no time
+        // While the GPU is busy, so it costs no time. This must come before the copies: the CPU
+        // usually waits there until the GPU has finished.
+        prepare_graph(position_ + 1);
+    }
+    if (with_scores && !settings_.sample_on_gpu) {
+        check(cudaMemcpyAsync(scores_.data(), scores_on_gpu_.data, scores_on_gpu_.bytes(),
+                              cudaMemcpyDeviceToHost, stream_.get()),
+              "copy the scores");
+    } else if (sampling != nullptr) {
+        start_choice(*sampling, position_ + 1);
     }
     stream_.wait();
     ++position_;
@@ -382,9 +387,11 @@ void Engine::prepare_graph(std::size_t position) {
         recording_ = nullptr;
     };
     graph_position_.reset();  // in case something fails halfway
-    if (!graph_.is_ready()) {
-        record(graph_, [&] { run_layers(); });
-        graph_.prepare();
+    if (!graph_) {
+        auto graph = std::make_unique<KernelGraph>();
+        record(*graph, [&] { run_layers(); });
+        graph->prepare();
+        graph_ = std::move(graph);  // only now, so that a failure leaves nothing half done
     }
     KernelGraph changes;
     record(changes, [&] {
@@ -394,7 +401,7 @@ void Engine::prepare_graph(std::size_t position) {
             }
         }
     });
-    graph_.update(changes);
+    graph_->update(changes);
     graph_position_ = position;
 }
 

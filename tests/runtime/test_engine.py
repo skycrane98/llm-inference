@@ -6,6 +6,7 @@ To see the measured errors:
 """
 
 import _thread
+import ctypes
 import dataclasses
 import gc
 import json
@@ -194,6 +195,18 @@ def test_a_restored_snapshot_continues_identically(engine):
         assert np.array_equal(engine.logits(), expected[1])
 
 
+def process_memory() -> int:
+    """Bytes that only this process uses. Windows only, like the engine."""
+    counters = (ctypes.c_size_t * 10)()  # PROCESS_MEMORY_COUNTERS_EX: two DWORDs, then nine sizes
+    ctypes.cast(counters, ctypes.POINTER(ctypes.c_uint32))[0] = ctypes.sizeof(counters)
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    function = kernel32.K32GetProcessMemoryInfo
+    function.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
+    assert function(kernel32.GetCurrentProcess(), counters, ctypes.sizeof(counters))
+    return counters[9]
+
+
 def test_a_graph_changes_nothing_in_a_long_reply(small_model):
     """Every token updates the graph. Neither the results nor the free memory may drift away."""
     from llm_inference import _native, cuda
@@ -205,9 +218,10 @@ def test_a_graph_changes_nothing_in_a_long_reply(small_model):
         engine.load(small_model, max_context=2000)
         engine.prefill(PROMPT)
         tokens = generate(engine, 100)
-        before = _native.free_gpu_memory()
+        before, process = _native.free_gpu_memory(), process_memory()
         tokens += generate(engine, 2000 - len(PROMPT) - 100)
         assert before - _native.free_gpu_memory() < 4 << 20, variant
+        assert process_memory() - process < 1 << 20, variant
         results[variant] = tokens, engine.logits()
         # A step back: the graph is ready for another position than the one that comes now.
         engine.reset()

@@ -4,7 +4,7 @@
 
 ## In short
 
-The engine now records the kernels of all layers once, and starts them with a single call for every token. The gaps between the kernels shrink from 3 µs to 0.2 µs. The engine writes 41.2 tokens per second instead of 39.3, which is 82% of llama.cpp's speed.
+The engine now records the kernels of all layers once, and starts them with a single call for every token. The gaps between the kernels shrink from 3 µs to 0.2 µs. The engine writes 41.4 tokens per second instead of 39.3, which is 82% of llama.cpp's speed.
 
 ## The problem
 
@@ -35,9 +35,9 @@ Its documentation says that such a change does not affect a launch that is alrea
 
 **2. `update`** takes new arguments from a second recording. It contains only the kernels that change, in the same order. This way, no kernel needs to know anything about graphs. We only launch it again while recording.
 
-**3. [`engine.cpp`](../../cpp/runtime/engine.cpp), `prepare_graph`.** At the first token, it records all layers. For every token, it records the attention kernels with the new position, and updates the graph. `graph_position_` says which token the graph is ready for. After `reset` or `restore`, the position does not fit, and the graph is updated again before it starts.
+**3. [`engine.cpp`](../../cpp/runtime/engine.cpp), `prepare_graph`.** When the model is loaded, it records all layers. For every token, it records the attention kernels with the new position, and updates the graph. `graph_position_` says which token the graph is ready for. After `reset` or `restore`, the position does not fit, and the graph is updated again before it starts.
 
-**4. `add`** copies the embedding, starts the graph, and prepares it for the next token. The norm at the end and the output layer are started separately, because prompt tokens do not need them.
+**4. `add`** copies the embedding and starts the graph. The norm at the end and the output layer are started separately, because prompt tokens do not need them. Then it prepares the graph for the next token, and only after that it starts copying the scores.
 
 ## Run it yourself
 
@@ -89,22 +89,20 @@ uv run python tools/gpu_lock.py release --task 17
 | Kernels | 722 | 722 |
 | Gap between two kernels, median | 3.01 µs | 0.22 µs |
 | All gaps between kernels | 2.0 ms | 0.3 ms |
-| Gap between two tokens | 0.35 ms | 0.85 ms |
-| Total | 25.8 ms | 24.9 ms |
-
-To see single kernels inside a graph, the profiler has to do extra work. This may be why the gap between two tokens looks longer.
+| Gap between two tokens | 0.35 ms | 0.40 ms |
+| Total | 25.8 ms | 24.5 ms |
 
 ### The whole engine
 
-128 prompt tokens and 256 generated ones, median of five runs. The file is [`results/17-cuda-Qwen3.8-27B-INT4-int4-128-20261226-131056.json`](../../results/17-cuda-Qwen3.8-27B-INT4-int4-128-20261226-131056.json):
+128 prompt tokens and 256 generated ones, median of five runs. The file is [`results/17-cuda-Qwen3.8-27B-INT4-int4-128-20261226-131743.json`](../../results/17-cuda-Qwen3.8-27B-INT4-int4-128-20261226-131743.json):
 
 | Measurement | Without the graph | With the graph | llama.cpp |
 |---|---|---|---|
-| **Generated tokens per second** | 39.32 | **41.22** (41.19 to 41.26) | 50.51 |
+| **Generated tokens per second** | 39.32 | **41.38** (41.35 to 41.52) | 50.51 |
 | Prompt tokens per second | 41.4 | 43.7 | 1,459 |
 | Joules per generated token, with the prompt | 6.4 | 6.1 | 3.5 |
 | Use of the measured bandwidth | 67% | 70% | 86% |
-| Average GPU clock | 2,202 MHz | 2,099 MHz | 1,922 MHz |
+| Average GPU clock | 2,202 MHz | 2,107 MHz | 1,922 MHz |
 
 ### Correctness
 
@@ -113,22 +111,23 @@ To see single kernels inside a graph, the profiler has to do extra work. This ma
 | Final scores of the 27B, error | 0.0000163, limit 0.005 |
 | Generated tokens of the 27B | All 32 are the same as the saved ones |
 | About 2,000 tokens of the small model, with and without the graph | The same tokens, and the last scores are the same bit for bit |
-| Memory while generating 1,200 tokens with the 27B | No growth, on the GPU and in the process |
+| Memory during the same long reply | No growth over 1 MB in the process, or 4 MB on the GPU |
+| Memory while the 27B generates 1,200 tokens | No growth on the GPU or in the process. This was checked once, without a file |
 
 We did not measure 4,096 and 32,768 prompt tokens yet. At 44 prompt tokens per second, a single prompt of 32,768 tokens would take over 12 minutes. This comes after our engine can process many prompt tokens at once.
 
 ## What we learned
 
 - **A gap is not always the CPU's fault.** The CPU was fast enough all the time. Only knowing the next kernels in advance made the gaps short.
-- **Do slow work while someone else is busy.** Recording and updating 48 kernels takes time on the CPU. But the GPU works on the current token then, so nobody waits for it.
-- **What is left?** The matrices take 21.4 of the 24.9 ms. In llama.cpp, they take about 18.3 ms. Our other kernels need 2.3 ms.
+- **Do slow work while someone else is busy.** Recording and updating 48 kernels takes time on the CPU. But the GPU works on the current token then, so nobody waits for it. In our first version, this did not work: the CPU copied the scores first, and it waits there until the GPU has finished. The gap between two tokens was 0.85 ms then, and the speed 41.22 tokens per second ([file](../../results/17-cuda-Qwen3.8-27B-INT4-int4-128-20261226-131056.json)). Only the order of two calls had to change.
+- **What is left?** The matrices take 21.5 of the 24.5 ms. In our profile of llama.cpp, of which we kept no file, they took about 18.3 ms. Our other kernels need 2.3 ms.
 
 ## Check your understanding
 
 1. Why do we not record a new graph for every token?
    <details><summary>Answer</summary>
 
-   Then the CPU would launch all 722 kernels again, and the driver would prepare all of them again. That takes several milliseconds. Only 48 kernels really change.
+   Then the CPU would launch all 722 kernels again, and the driver would prepare all of them again. At almost 4 µs for each launch, that alone is almost 3 ms. Only 48 kernels really change.
    </details>
 
 2. Why does the address of the KV cache not have to change, although it grows with every token?
