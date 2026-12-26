@@ -1,6 +1,6 @@
 # Step 07: Reference outputs and perplexity
 
-**Task:** 07 · **PR:** PR_LINK · **Previous step:** [06, INT4 weights](06-int4-weights.md)
+**Task:** 07 · **PR:** [#12](https://github.com/skycrane98/llm-inference/pull/12) · **Previous step:** [06, INT4 weights](06-int4-weights.md)
 
 ## In short
 
