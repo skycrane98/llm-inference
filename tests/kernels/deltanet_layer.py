@@ -28,8 +28,8 @@ L2_EPS = 1e-6  # written into Hugging Face's code, not in config.json
 class DeltaNetOnTheGpu:
     """One DeltaNet layer. Every kernel gets the result of the one before it."""
 
-    def __init__(self, config: ModelConfig, reference: GatedDeltaNet, weights) -> None:
-        self.config, self.layer = config, reference
+    def __init__(self, config: ModelConfig, reference: GatedDeltaNet, weights, fused: bool) -> None:
+        self.config, self.layer, self.fused = config, reference, fused
         # The small weights are BF16 on the GPU, as runtime.load_int4 uploads them.
         self.conv_weight = weights("conv1d.weight").bfloat16()
         self.a_log = weights("A_log").bfloat16()
@@ -63,6 +63,8 @@ class DeltaNetOnTheGpu:
         keys_size = key_heads[0] * key_heads[1]
 
         projected = self.product("in_proj_qkv", x)
+        if self.fused:
+            return self.product("out_proj", self.fused_kernels(x, projected).flatten())
         mixed = self.run(
             "conv_step",
             x=projected,
@@ -100,6 +102,41 @@ class DeltaNetOnTheGpu:
         gated = self.run("silu_gate", gate=gate, up=normed, out=value_heads)
         return self.product("out_proj", gated.flatten())
 
+    def fused_kernels(self, x: torch.Tensor, projected: torch.Tensor) -> torch.Tensor:
+        """The same as in __call__, with two kernels for everything between the matrices."""
+        c = self.config
+        key_heads = (c.linear_num_key_heads, c.linear_key_head_dim)
+        value_heads = (c.linear_num_value_heads, c.linear_value_head_dim)
+        keys_size = key_heads[0] * key_heads[1]
+        mixed = self.run(
+            "conv_silu",
+            x=projected,
+            weight=self.conv_weight,
+            history=self.conv_inputs,
+            out=projected.shape,
+        )
+        self.conv_inputs = mixed["history"]
+        query, key, value = mixed["out"].split(
+            [keys_size, keys_size, projected.numel() - 2 * keys_size]
+        )
+        step = self.run(
+            "state_step",
+            {"l2_eps": L2_EPS, "norm_eps": c.rms_norm_eps},
+            memory=self.memory,
+            query=query.view(key_heads),
+            key=key.view(key_heads),
+            value=value.view(value_heads),
+            a=self.product("in_proj_a", x),
+            b=self.product("in_proj_b", x),
+            a_log=self.a_log,
+            dt_bias=self.dt_bias,
+            norm_weight=self.norm_weight,
+            gate=self.product("in_proj_z", x).view(value_heads),
+            out=value_heads,
+        )
+        self.memory = step["memory"]
+        return step["out"]
+
 
 @dataclass(frozen=True)
 class Errors:
@@ -111,13 +148,15 @@ class Errors:
     outputs: list[float]  # of each token since the last comparison
 
 
-def open_layer(checkpoint: Int4Checkpoint, index: int) -> tuple[DecoderLayer, DeltaNetOnTheGpu]:
+def open_layer(
+    checkpoint: Int4Checkpoint, index: int, fused: bool = False
+) -> tuple[DecoderLayer, DeltaNetOnTheGpu]:
     layer = DecoderLayer(checkpoint.config, checkpoint, index, "cpu")
 
     def weights(name: str) -> torch.Tensor:
         return checkpoint.tensor(f"layers.{index}.linear_attn.{name}")
 
-    return layer, DeltaNetOnTheGpu(checkpoint.config, layer.mixer, weights)
+    return layer, DeltaNetOnTheGpu(checkpoint.config, layer.mixer, weights, fused)
 
 
 @torch.no_grad()

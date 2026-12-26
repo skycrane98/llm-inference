@@ -188,6 +188,70 @@ def test_state_update(heads, key_heads, key_dim, value_dim):
     )
 
 
+@pytest.mark.parametrize("channels", SIZES)
+def test_conv_silu(channels):
+    def reference(x, weight, history):
+        inputs = torch.cat((history, x[None]))
+        mixed = F.conv1d(inputs.T[None], weight.float(), groups=channels)[0, :, 0]
+        return {"out": F.silu(mixed), "history": inputs[1:]}
+
+    check_kernel(
+        "conv_silu",
+        "simple",
+        inputs={
+            "x": random(channels),
+            "weight": random(channels, 1, 4, seed=1).bfloat16(),
+            "history": random(3, channels, seed=2),
+        },
+        outputs={"out": torch.empty(channels)},
+        reference=reference,
+        limits={"out": LIMIT, "history": 0},
+    )
+
+
+@pytest.mark.parametrize(("heads", "key_heads", "key_dim", "value_dim"), TABLES)
+def test_state_step(heads, key_heads, key_dim, value_dim):
+    """The formulas in their plain order: forget, read, correct, and only then read again."""
+
+    def reference(
+        memory, query, key, value, a, b, a_log, dt_bias, norm_weight, gate, l2_eps, norm_eps
+    ):
+        def unit(x):
+            x = x * torch.rsqrt(x.square().sum(dim=1, keepdim=True) + l2_eps)
+            return x.repeat_interleave(heads // key_heads, dim=0)
+
+        key, query = unit(key), unit(query) * key_dim**-0.5
+        decay = torch.exp(-a_log.float().exp() * F.softplus(a + dt_bias.float()))
+        memory = memory * decay[:, None, None]
+        remembered = torch.einsum("hkv,hk->hv", memory, key)
+        delta = (value - remembered) * b.sigmoid()[:, None]
+        memory = memory + key[:, :, None] * delta[:, None, :]
+        found = torch.einsum("hkv,hk->hv", memory, query)
+        normed = found * torch.rsqrt(found.square().mean(dim=1, keepdim=True) + norm_eps)
+        return {"memory": memory, "out": F.silu(gate) * normed * norm_weight.float()}
+
+    check_kernel(
+        "state_step",
+        "simple",
+        inputs={
+            "memory": random(heads, key_dim, value_dim),
+            "query": random(key_heads, key_dim, seed=1),
+            "key": random(key_heads, key_dim, seed=2),
+            "value": random(heads, value_dim, seed=3),
+            "a": random(heads, seed=4),
+            "b": random(heads, seed=5),
+            "a_log": random(heads, seed=6).bfloat16(),
+            "dt_bias": random(heads, seed=7).bfloat16(),
+            "norm_weight": random(value_dim, seed=8).bfloat16(),
+            "gate": random(heads, value_dim, seed=9),
+        },
+        outputs={"out": torch.empty(heads, value_dim)},
+        numbers={"l2_eps": L2_EPS, "norm_eps": 1e-6},
+        reference=reference,
+        limits={"memory": LIMIT, "out": LIMIT},
+    )
+
+
 def test_writing_and_reading_one_fact():
     """The example from docs/steps/11-kernels-deltanet.md, small enough to check by hand."""
     memory = torch.zeros(1, 2, 2)
@@ -273,6 +337,45 @@ def test_arrays_that_do_not_fit_are_an_error(kernel, sizes, message):
         run_kernel(kernel, "simple", tensors, numbers)
 
 
+STEP = {
+    "memory": (2, 4, 8),
+    "query": (1, 4),
+    "key": (1, 4),
+    "value": (2, 8),
+    "a": (2,),
+    "b": (2,),
+    "a_log": (2,),
+    "dt_bias": (2,),
+    "norm_weight": (8,),
+    "gate": (2, 8),
+    "out": (2, 8),
+}
+
+
+@pytest.mark.parametrize(
+    ("wrong", "message"),
+    [
+        ({"memory": (2, 32)}, "memory must"),
+        ({"query": (1, 8)}, "key size"),
+        ({"key": (2, 4)}, "key size"),
+        ({"value": (1, 8)}, "value size"),
+        ({"gate": (2, 4)}, "value size"),
+        ({"out": (8, 2)}, "value size"),
+        ({"b": (1,)}, "per head"),
+        ({"dt_bias": (3,)}, "per head"),
+        ({"norm_weight": (2,)}, "per column"),
+    ],
+)
+def test_state_step_rejects_arrays_that_do_not_fit(wrong, message):
+    bf16 = {"a_log", "dt_bias", "norm_weight"}
+    tensors = {
+        name: torch.zeros(size, dtype=torch.bfloat16 if name in bf16 else torch.float32)
+        for name, size in (STEP | wrong).items()
+    }
+    with pytest.raises(ValueError, match=message):
+        run_kernel("state_step", "simple", tensors, {"l2_eps": L2_EPS, "norm_eps": 1e-6})
+
+
 # --- The real 27B ---
 
 
@@ -285,8 +388,9 @@ def checkpoint(models_dir):
 
 
 @pytest.mark.model
+@pytest.mark.parametrize("fused", [False, True])
 @pytest.mark.parametrize("index", [0, 30, 62])
-def test_deltanet_of_the_27b(checkpoint, models_dir, index):
+def test_deltanet_of_the_27b(checkpoint, models_dir, index, fused):
     """One token after the other. Layer 0 gets over 1,000, the others the 64 saved ones."""
     if index == 0:
         x = real_text(checkpoint, models_dir / golden.MODEL)
@@ -298,10 +402,10 @@ def test_deltanet_of_the_27b(checkpoint, models_dir, index):
         with safe_open(path, framework="pt") as file:
             x = file.get_tensor(f"layers.{index - 1}.output").float()
 
-    layer, ours = open_layer(checkpoint, index)
+    layer, ours = open_layer(checkpoint, index, fused)
     errors = list(compare(layer, ours, x, every=64))
 
-    print(f"\n27B, layer {index}, {len(x)} tokens")
+    print(f"\n27B, layer {index}, {len(x)} tokens, fused: {fused}")
     for kernel, times in ours.times.items():
         print(f"  {kernel:24}{torch.tensor(times).median() * 1e6:10.1f} us")
     for what, error in (

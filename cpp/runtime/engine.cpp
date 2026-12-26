@@ -364,13 +364,23 @@ Tensor Engine::deltanet(const DeltaNet& layer, const Tensor& x) {
         multiply(layer.in_proj_a, x, t.a);
         multiply(layer.in_proj_b, x, t.b);
     }
-    run("conv_step", {t.projected, layer.conv, layer.conv_inputs, t.mixed});
-    run("silu", {t.mixed, t.active});
     // Query, key and value lie one after the other. Nothing is copied.
     const std::size_t size = t.queries.count();
     const Tensor query = part(t.active, 0, t.queries.shape);
     const Tensor key = part(t.active, size, t.keys.shape);
     const Tensor value = part(t.active, 2 * size, t.found.shape);
+    if (settings_.fuse_deltanet) {
+        run("conv_silu", {t.projected, layer.conv, layer.conv_inputs, t.active});
+        run("state_step",
+            {layer.memory, query, key, value, t.a, t.b, layer.a_log, layer.dt_bias, layer.norm, t.z,
+             t.gated},
+            {kL2Eps, settings_.norm_eps});
+        multiply(layer.out_proj, t.gated, mlp_.change);
+        return mlp_.change;
+    }
+
+    run("conv_step", {t.projected, layer.conv, layer.conv_inputs, t.mixed});
+    run("silu", {t.mixed, t.active});
     run("l2_norm", {query, t.queries},
         {kL2Eps, 1 / std::sqrt(static_cast<double>(t.queries.shape[1]))});
     run("l2_norm", {key, t.keys}, {kL2Eps, 1});
