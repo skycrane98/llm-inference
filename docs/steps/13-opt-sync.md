@@ -1,6 +1,6 @@
 # Step 13: Choose the next token on the GPU
 
-**Task:** 13 · **PR:** PRLINK · **Previous step:** [17, Start all kernels with one call](17-opt-cuda-graphs.md)
+**Task:** 13 · **PR:** [#26](https://github.com/skycrane98/llm-inference/pull/26) · **Previous step:** [17, Start all kernels with one call](17-opt-cuda-graphs.md)
 
 This step was done after step 17, although its number is lower.
 
