@@ -25,7 +25,7 @@ A fair comparison changes only one thing: the program. Everything else must be t
 
 For this, [`run.py`](../../benchmarks/llamacpp/run.py) puts llama.cpp's library behind the interface of our own engines. Our benchmark does not know which of them it measures.
 
-llama.cpp keeps its default settings, except that all layers run on the GPU. It is the ready-made Windows build b13713. It has no speculative decoding here, because our engine has none either.
+llama.cpp keeps its default settings, and all layers run on the GPU. Only the size of the context is set, to the same value as in our engine. It is the ready-made Windows build b13713. It has no speculative decoding here, because our engine has none either.
 
 ### The weights in the file
 
@@ -80,10 +80,10 @@ Expected: after less than a minute, the speeds and `Result written: ...`. For lo
 ### 3. Compare with llama.cpp's own tool
 
 ```powershell
-& "$llama\llama-bench.exe" -m "$env:ENGINE_MODELS_DIR\Qwen3.8-27B-GGUF\Qwen3.8-27B-all-INT4.gguf" -ngl 99 -p 128 -n 256
+& "$llama\llama-bench.exe" -m "$env:ENGINE_MODELS_DIR\Qwen3.8-27B-GGUF\Qwen3.8-27B-all-INT4.gguf" -ngl 99 -p "128,4096,32768" -n 256
 ```
 
-Expected: a table. The speed in the row `tg256` should be close to part 2.
+Expected: a table after about two minutes. The speed in the row `tg256` should be close to part 2.
 
 ```powershell
 uv run python tools/gpu_lock.py release --task 03
@@ -93,7 +93,7 @@ uv run python tools/gpu_lock.py release --task 03
 |---|---|
 | `was not converted from` | The folder has another GGUF file than the one you converted. Repeat the conversion from step 06 |
 | `Could not find module` | `--llama-cpp` is not the folder with `llama.dll` |
-| `llama.cpp cannot create a context` | Not enough GPU memory. Close other programs that use the GPU |
+| `llama.cpp cannot load` or `cannot create a context` | Not enough GPU memory. Close other programs that use the GPU |
 
 ## Results
 
@@ -105,7 +105,7 @@ uv run python tools/gpu_lock.py release --task 03
 | 4,096 | 49.6 | 49.5 to 49.7 | 1,946 | 2.1 s | 4.9 | 86% |
 | 32,768 | 44.9 | 44.9 to 45.1 | 1,663 | 19.7 s | 17.2 | 87% |
 
-`llama-bench` measured 50.6 tokens per second when generating. Its prompt speeds are 1,297, 1,884 and 1,629.
+As a check, `llama-bench` measured 50.6 tokens per second when generating. For prompts of 128, 4,096 and 32,768 tokens, it measured 1,297, 1,884 and 1,629 prompt tokens per second. That is 2 to 3% below our values, and 11% for the shortest prompt, where a run takes only 0.1 s.
 
 ### Our engine against llama.cpp
 
@@ -116,17 +116,17 @@ uv run python tools/gpu_lock.py release --task 03
 | Generated tokens per second | 4.7 | 28.0 | 50.5 |
 | Share of llama.cpp's speed | 9% | 55% | |
 | Prompt tokens per second | 4.8 | 29.6 | 1,459 |
-| Joules per generated token | 42.3 | 6.1 | 3.5 |
+| Joules per generated token, with the prompt | 42.3 | 6.1 | 3.5 |
 | Average GPU clock | 2,827 MHz | 1,734 MHz | 1,922 MHz |
 
-The prompt is the largest difference: llama.cpp is 49 times as fast there. It processes up to 512 prompt tokens at once, and we still process one at a time.
+The prompt is the largest difference: llama.cpp is 49 times as fast there. It processes up to 512 prompt tokens at once, and we still process one at a time. This also raises our energy per token: about a third of our time goes into the prompt.
 
-One difference between the two programs remains. llama.cpp rounds the inputs of a matrix to INT8 before it multiplies. We calculate in FP32. [Step 07](07-start-speed.md) showed that this rounding does not cost quality.
+One difference in the calculation itself is known to us. llama.cpp rounds the inputs of a matrix to INT8 before it multiplies. We calculate in FP32. [Step 07](07-start-speed.md) showed that this rounding does not cost quality.
 
 ## What we learned
 
-- **Check a measurement against a second one.** Our first version used llama.cpp's own function for choosing the most likely token, and measured 39.8 tokens per second. `llama-bench` said 50.4. The function first builds a list of all 248,320 candidates, which takes 1 ms for each token. Now we search the scores directly, in 0.08 ms. Without the second measurement, we would have published an unfair comparison.
-- **Short pauses can cost more than their own length.** That 1 ms made each token about 4 ms slower. In these runs, the GPU also ran at a lower clock, 1,190 instead of 1,922 MHz. We do not know yet why. Our own engine has a small pause after each of its 1,570 kernels, and it also runs at a lower clock.
+- **Check a measurement against a second one.** Our first version used llama.cpp's own function for choosing the most likely token, and measured 39.8 tokens per second. `llama-bench` measured 50.4 on the same day. The function first builds a list of all 248,320 candidates, which takes 1 ms for each token. Now we search the scores directly, in 0.08 ms. Without the second measurement, we would have published an unfair comparison. We did not keep the result files of the first version.
+- **One millisecond on the CPU cost five in total.** With the slow function, each token took about 5 ms longer, not 1 ms. The GPU's clock was also lower, 1,190 instead of 1,922 MHz. We do not know why. It cannot be the pauses alone: our engine of step 12 had many pauses, and ran at 2,827 MHz.
 
 ## Check your understanding
 
