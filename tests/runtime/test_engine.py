@@ -118,9 +118,10 @@ def engine(small_model):
 
 @pytest.mark.parametrize("variant", KERNEL_VARIANTS)
 def test_small_model_equals_pytorch(small_model, variant):
-    from llm_inference.cuda import CudaEngine
+    from llm_inference import cuda
 
-    engine = CudaEngine(variant)
+    assert list(cuda.KERNEL_VARIANTS) == KERNEL_VARIANTS  # a new one must be added here too
+    engine = cuda.CudaEngine(variant)
     engine.load(small_model, max_context=20)
     checkpoint = open_checkpoint(small_model, load_config(small_model))
     read = checkpoint.tensor

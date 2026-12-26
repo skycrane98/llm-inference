@@ -176,7 +176,7 @@ uv run python tools/gpu_lock.py acquire --task 12
 uv run pytest tests/runtime/test_engine.py -s
 ```
 
-Expected: `27 passed`, in about 35 seconds. It prints the error of the scores for the small model and for the 27B.
+Expected: `27 passed` (more after later steps), in about 35 seconds. It prints the error of the scores for the small model and for the 27B.
 
 ### 3. Ask the 27B something
 
@@ -192,7 +192,7 @@ Expected: after about 20 seconds the reply appears, word by word. The model thin
 uv run pytest
 ```
 
-Expected: `491 passed`, in 4 to 5 minutes.
+Expected: `491 passed` (more after later steps), in 4 to 5 minutes.
 
 ### 5. Measure the speed
 

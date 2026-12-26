@@ -83,6 +83,8 @@ def _parse_arguments() -> argparse.Namespace:
     args = parser.parse_args()
     if args.command == "engine" and args.backend != "fake" and args.model is None:
         parser.error("--model is needed for every backend except fake")
+    if args.command == "engine" and args.backend != "cuda" and args.variant is not None:
+        parser.error("--variant is only for the cuda backend")
     if args.command in ("bandwidth", "engine") and args.runs < results.MIN_RUNS:
         parser.error(f"--runs must be at least {results.MIN_RUNS}")
     return args

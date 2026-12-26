@@ -9,7 +9,8 @@ namespace llm {
 namespace {
 
 constexpr std::size_t kGroup = 32;  // neighbouring weights of a row that share one scale
-constexpr std::size_t kWarp = 32;   // threads that run in step
+constexpr std::size_t kMaxSharedBytes = 32 << 10;  // of one block
+constexpr std::size_t kWarp = 32;                  // threads that run in step
 
 // out = matrix * x, where a weight of the matrix is (code - 8) * scale.
 //
@@ -166,7 +167,10 @@ void launch_split(const KernelArgs& args, cudaStream_t stream) {
     // Rounded up, so that there are never a few blocks too many: they would start last, and the
     // whole GPU would wait for them.
     const std::size_t wanted = core_clusters() * (warps <= 8 ? 3 : 2);
-    const std::size_t rows_per_block = (rows + wanted - 1) / wanted;
+    // A GPU with few clusters would get very large blocks, and their sums must fit into the shared
+    // memory. This GPU stays below the limit.
+    const std::size_t rows_that_fit = kMaxSharedBytes / (warps * sizeof(float));
+    const std::size_t rows_per_block = std::min((rows + wanted - 1) / wanted, rows_that_fit);
     const std::size_t blocks = (rows + rows_per_block - 1) / rows_per_block;
     int4_matvec_split_kernel<kWide>
         <<<blocks, warps * kWarp, rows_per_block * warps * sizeof(float), stream>>>(

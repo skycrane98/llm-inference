@@ -59,7 +59,7 @@ It also matters how the rows are divided. If 5,120 rows are cut into blocks of 1
 
 Everything is in [`int4_matvec.cu`](../../cpp/kernels/linear/int4_matvec.cu).
 
-**1. `int4_matvec_split_kernel`** is one kernel with two versions, so that we can measure both ideas separately. `split` shares the rows but still reads single bytes. `wide` also reads 16 bytes at once and keeps the inputs in registers.
+**1. `int4_matvec_split_kernel`** is one kernel with two versions, so that we can measure the work split alone. `split` shares the rows, but still reads single bytes and reads its inputs again for every row. `wide` also reads 16 bytes at once and keeps the inputs in registers.
 
 **2. `group_sum`** multiplies the 32 weights of a group. The scale is the same for all of them, so it is multiplied only once, at the end.
 
@@ -77,7 +77,7 @@ We had planned to reorder the weights when they are copied to the GPU. The large
 
 ## Run it yourself
 
-You need the converted 27B from [step 06](06-int4-weights.md#run-it-yourself). Close other programs that use the GPU.
+You need the converted 27B from [step 06](06-int4-weights.md#run-it-yourself) and the saved outputs from [step 07](07-start-speed.md#run-it-yourself). Close other programs that use the GPU.
 
 ### 1. Build and test
 
@@ -119,7 +119,8 @@ uv run python tools/gpu_lock.py release --task 14
 
 | If you see | Do this |
 |---|---|
-| `no kernel int4_matvec/wide` | The build is older than this step: do part 1 |
+| `no kernel int4_matvec/wide` or `incompatible function arguments` | The build is older than this step: do part 1 |
+| `skipped` | The converted 27B or the saved outputs are missing |
 | `GPU is locked` | Another job uses the GPU. Wait until it is finished |
 | Much lower speeds | Another program uses the GPU, or the laptop runs on battery |
 
@@ -154,7 +155,7 @@ uv run python tools/gpu_lock.py release --task 14
 | Joules per generated token, with the prompt | 42.3 | 11.8 | 11.4 to 11.9 | 3.6 times less |
 | Use of the measured bandwidth | 8.0% | 25.5% | | |
 
-The result is still right: the error of the final scores is 0.0000214 (limit 0.005, step 12: 0.0000190), and all 32 generated tokens are the same as the saved ones.
+The result is still right: the error of the final scores is 0.0000214 (limit 0.005, step 12: 0.0000190), and all 32 generated tokens are the same as the saved ones. `split` was checked with the small model and in the kernel tests, but not with the whole 27B.
 
 ### Prediction and result
 
@@ -167,18 +168,18 @@ The result is still right: the error of the final scores is 0.0000214 (limit 0.0
 
 ## What we learned
 
-- **Splitting the work is not enough.** The three matrices with the most rows had enough threads already, and `split` even made them slower. Only the wide loads made every matrix faster. We did not examine what exactly slows `split` down.
+- **Splitting the work is not enough.** The three matrices with the most rows had enough threads already, and `split` even made them slower. Only `wide` made every matrix faster than `simple`. It changes two things at once, the 16-byte loads and the inputs in registers. We did not measure how much each of them contributes.
 - **Small matrices stay slow.** A matrix with 48 rows has 0.14 MB, which the memory delivers in 0.2 µs. The kernel needs 2.9 µs, most of it to start and to finish. Faster loads do not help there. Fewer and larger kernels would.
 - **`rms_norm` is now the largest part.** It still uses one thread for a whole vector and takes 35.3 ms, 53% of a token. It is the next step.
-- **The gaps start to matter.** They are still about 6 ms per token, but that is now 9% instead of 2%.
-- **Measure a kernel in the real model.** The GPU has a cache of 64 MB. In a loop that repeats one matrix, all its weights would come from this cache, and the result would be far too good. In the model, 14 GB of other weights are read in between.
+- **The gaps start to matter.** They take 6.0 ms per token (4.9 ms in step 12), and that is now 9% of the time instead of 2%.
+- **Measure a kernel in the real model.** The GPU has a cache of 64 MB. Every matrix except the output layer fits into it. In a loop that repeats one matrix, its weights could come from this cache, and the result would be far too good. In the model, 14 GB of other weights are read in between.
 
 ## Check your understanding
 
 1. Why does a thread take exactly 32 weights?
    <details><summary>Answer</summary>
 
-   They share one scale, and their codes have exactly 16 bytes, which is the most that one load instruction can read.
+   They share one scale, and their codes have exactly 16 bytes, which fit into one load instruction.
    </details>
 
 2. Why does each block handle several rows, instead of one block per row?
