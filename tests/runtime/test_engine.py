@@ -52,6 +52,7 @@ KERNEL_VARIANTS = [
     "merged-matrices",
     "fused-deltanet",
     "fused-attention",
+    "graph",
 ]
 
 

@@ -34,6 +34,7 @@ class Variant:
     merge_matrices: bool = False  # one kernel for all matrices with the same input
     fuse_deltanet: bool = False  # two kernels for everything between DeltaNet's matrices
     fuse_attention: bool = False  # three kernels for everything between attention's matrices
+    use_graph: bool = False  # start the kernels of all layers with a single call
 
 
 _FAST_KERNELS = {"int4_matvec": "wide", "rms_norm": "parallel"}
@@ -49,8 +50,15 @@ KERNEL_VARIANTS = {
     "fused-attention": Variant(
         _FAST_KERNELS, merge_matrices=True, fuse_deltanet=True, fuse_attention=True
     ),
+    "graph": Variant(
+        _FAST_KERNELS,
+        merge_matrices=True,
+        fuse_deltanet=True,
+        fuse_attention=True,
+        use_graph=True,
+    ),
 }
-NEWEST_VARIANT = "fused-attention"
+NEWEST_VARIANT = "graph"
 
 
 def rope_frequencies(config: ModelConfig) -> list[float]:
@@ -95,6 +103,7 @@ class CudaEngine:
             variant.merge_matrices,
             variant.fuse_deltanet,
             variant.fuse_attention,
+            variant.use_graph,
         )
         self._stats = EngineStats()
 
