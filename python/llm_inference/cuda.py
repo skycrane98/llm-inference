@@ -141,7 +141,6 @@ class CudaEngine:
         on_token: Callable[[int], bool],
     ) -> StopReason:
         engine = self._loaded()
-        engine.scores()  # raises an error if there was no prompt, even for max_tokens=0
         native_sampling = _native.SamplingParams(
             sampling.temperature,
             sampling.top_k,

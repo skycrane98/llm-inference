@@ -274,9 +274,9 @@ void Engine::prefill(std::span<const int> tokens, const std::function<void()>& a
 StopReason Engine::decode(std::size_t max_tokens, const SamplingParams& sampling,
                           std::span<const int> stop_tokens,
                           const std::function<bool(int)>& on_token) {
+    require_scores();
     int next = 0;
     if (settings_.sample_on_gpu && max_tokens > 0) {
-        require_scores();
         start_choice(sampling, position_);
         stream_.wait();
         next = chosen_;

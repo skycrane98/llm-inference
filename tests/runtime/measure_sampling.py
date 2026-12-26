@@ -17,6 +17,7 @@ from llm_inference.cuda import KERNEL_VARIANTS, NEWEST_VARIANT, CudaEngine
 from llm_inference.reference.golden import MODEL
 
 TOKENS = 60
+ROUNDS = 5
 RULES = {
     "the most likely token": {},
     "temperature 0.7": {"temperature": 0.7},
@@ -44,11 +45,11 @@ def main() -> None:
         engine.decode(TOKENS, SamplingParams(ignore_stop_tokens=True, **rule), lambda token: True)
         return (time.perf_counter() - begin) / TOKENS * 1000
 
-    milliseconds_per_token({})  # to warm up
-    # All rules in turns, so that a changing clock affects all of them in the same way.
-    rounds = [[milliseconds_per_token(rule) for rule in RULES.values()] for _ in range(5)]
-    print(f"{args.variant}: ms per token, median of {len(rounds)} (lowest to highest)")
-    for name, times in zip(RULES, zip(*rounds, strict=True), strict=True):
+    print(f"{args.variant}: ms per token, median of {ROUNDS} (lowest to highest)")
+    for name, rule in RULES.items():
+        # Not in turns: after a rule with much work for the CPU, the next one is slower for a while.
+        milliseconds_per_token(rule)
+        times = [milliseconds_per_token(rule) for _ in range(ROUNDS)]
         middle = statistics.median(times)
         print(f"  {name:40}{middle:7.2f} ({min(times):.2f} to {max(times):.2f})")
 

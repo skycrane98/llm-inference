@@ -9,6 +9,8 @@
 // Shares are whole numbers, too: 2^45 is the share of the best token. Whole numbers can be added in
 // any order and the sum is always the same. With FP32, the result would depend on which thread
 // comes first.
+//
+// Infinite scores and NaN are not supported: the model does not calculate them.
 
 #include <cmath>
 #include <cstdint>
@@ -26,7 +28,7 @@ using Share = unsigned long long;
 constexpr int kThreads = 512;  // and tokens per block
 constexpr int kValues = 256;   // of one byte
 constexpr double kWhole = 0x1p45;
-constexpr std::size_t kMaxScores = 1 << 20;  // 2^20 shares of 2^45 cannot overflow a Share
+constexpr std::size_t kMaxScores = (1 << 19) - 1;  // so that all shares together fit into a Share
 
 // What the kernels tell each other.
 struct Work {
@@ -276,7 +278,8 @@ std::size_t sampling_memory(std::size_t scores) { return Layout(scores).bytes; }
 void choose_token_on_gpu(const float* scores, std::size_t scores_count,
                          const SamplingParams& sampling, double random, void* memory,
                          cudaStream_t stream) {
-    require(scores_count > 0 && scores_count <= kMaxScores, "choose_token: 1 to 2^20 scores");
+    require(scores_count > 0 && scores_count <= kMaxScores,
+            "choose_token: at least 1 and fewer than 2^19 scores");
     const Layout layout(scores_count);
     const auto count = static_cast<unsigned>(scores_count);
     const int blocks = static_cast<int>(layout.blocks);
