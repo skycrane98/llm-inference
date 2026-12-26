@@ -188,7 +188,7 @@ uv run python tools/gpu_lock.py acquire --task 10
 uv run pytest tests/kernels/test_attention.py -s
 ```
 
-Expected: `104 passed`, in about 15 seconds. It prints the times for three lengths of text, and then the times and errors of three real layers.
+Expected: `104 passed` (more after later steps), in about 15 seconds. It prints the times for three lengths of text, and then the times and errors of three real layers.
 
 ### 3. Run all tests
 

@@ -250,6 +250,69 @@ def test_long_context(tokens):
 
 # --- The three fused kernels ---
 
+PREPARE = {
+    "projected": (4 * 64,),
+    "keys": (2, 32),
+    "values": (2, 32),
+    "q_norm": (32,),
+    "k_norm": (32,),
+    "frequencies": (8,),
+    "key_cache": (2, 10, 32),
+    "value_cache": (2, 10, 32),
+    "queries": (4, 32),
+}
+CHUNKS = {
+    "queries": (4, 32),
+    "key_cache": (2, 10, 32),
+    "value_cache": (2, 10, 32),
+    "out": (3, 4, 34),
+}
+FINISH = {"chunks": (3, 4, 34), "projected": (4 * 64,), "out": (4, 32)}
+CACHES_OF_48 = {"key_cache": (2, 10, 48), "value_cache": (2, 10, 48)}
+
+
+@pytest.mark.parametrize(
+    ("kernel", "wrong", "first_number", "message"),
+    [
+        ("attention_prepare", CACHES_OF_48, 0, "multiple of 32"),
+        ("attention_prepare", {"value_cache": (2, 9, 32)}, 0, "both caches"),
+        ("attention_prepare", {"queries": (4, 31)}, 0, "queries must"),
+        ("attention_prepare", {"projected": (4 * 32,)}, 0, "a query and a gate"),
+        ("attention_prepare", {"keys": (4, 32)}, 0, "keys and values"),
+        ("attention_prepare", {"values": (2, 64)}, 0, "keys and values"),
+        ("attention_prepare", {"k_norm": (31,)}, 0, "norm"),
+        ("attention_prepare", {"frequencies": (17,)}, 0, "frequencies"),
+        ("attention_prepare", {}, 10, "outside of the context"),
+        ("attention_prepare", {}, -1, "outside of the context"),
+        ("attention_chunks", CACHES_OF_48, 5, "multiple of 32"),
+        ("attention_chunks", {"value_cache": (1, 10, 32)}, 5, "both caches"),
+        ("attention_chunks", {"queries": (3, 32)}, 5, "1 to 8 query heads"),
+        ("attention_chunks", {"queries": (18, 32), "out": (3, 18, 34)}, 5, "1 to 8 query heads"),
+        ("attention_chunks", {}, 11, "size of the cache"),
+        ("attention_chunks", {}, 0, "size of the cache"),
+        ("attention_chunks", {}, 2, "at least one token"),
+        ("attention_chunks", {"out": (3, 4, 32)}, 5, "out must"),
+        ("attention_finish", {"chunks": (3, 4, 320), "out": (4, 318)}, None, "multiple of 32"),
+        ("attention_finish", {"chunks": (3, 2, 34)}, None, "chunks must"),
+        ("attention_finish", {"projected": (4 * 32,)}, None, "a query and a gate"),
+    ],
+)
+def test_fused_kernels_reject_arrays_that_do_not_fit(kernel, wrong, first_number, message):
+    sizes = {"attention_prepare": PREPARE, "attention_chunks": CHUNKS, "attention_finish": FINISH}
+    types = {"key_cache": torch.float16, "value_cache": torch.float16}
+    types |= {"q_norm": torch.bfloat16, "k_norm": torch.bfloat16}
+    tensors = {
+        name: torch.zeros(size, dtype=types.get(name, torch.float32))
+        for name, size in (sizes[kernel] | wrong).items()
+    }
+    numbers = {
+        "attention_prepare": {"position": first_number, "eps": 1e-6},
+        "attention_chunks": {"tokens": first_number},
+    }.get(kernel)
+    with pytest.raises(ValueError, match=message):
+        run_kernel(kernel, "simple", tensors, numbers)
+
+
 # [query heads, key/value heads, head size]
 FUSED_HEADS = [(24, 4, 256), (1, 1, 32), (6, 3, 64), (8, 1, 96), (2, 2, 256)]
 
