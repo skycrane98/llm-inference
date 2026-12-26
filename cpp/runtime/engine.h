@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -133,7 +134,7 @@ class Engine {
     EngineSettings settings_;
     std::unordered_map<std::string, const Kernel*> kernels_;
     Stream stream_;
-    KernelGraph graph_;
+    std::unique_ptr<KernelGraph> graph_;
     std::optional<std::size_t> graph_position_;  // the token that graph_ is ready for
     KernelGraph* recording_ = nullptr;           // the graph that is being recorded now
 
