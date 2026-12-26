@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <functional>
 #include <initializer_list>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -11,6 +13,7 @@
 
 #include "runtime/gpu.h"
 #include "runtime/kernel.h"
+#include "runtime/kernel_graph.h"
 #include "runtime/model_memory.h"
 #include "runtime/sampling.h"
 
@@ -28,6 +31,8 @@ struct EngineSettings {
     bool fuse_deltanet = false;
     // The same for attention layers, with three kernels instead of 11.
     bool fuse_attention = false;
+    // Record the kernels of all layers once, and start them with a single call for every token.
+    bool use_graph = false;
 };
 
 enum class StopReason { kMaxTokens, kStopToken, kCallback, kContextFull };
@@ -105,9 +110,15 @@ class Engine {
     // Adds one token to the state. The scores are only calculated if they are needed.
     void add(int token, bool with_scores);
     void look_up(int token, const Tensor& out);
+    // All kernels from the embedding to the output of the last layer.
+    void run_layers();
+    // Makes graph_ ready for a token at this position.
+    void prepare_graph(std::size_t position);
     // Each returns where its result is.
     Tensor attention(const Attention& layer, const Tensor& x);
     Tensor deltanet(const DeltaNet& layer, const Tensor& x);
+    // Everything between the matrices, with the fused kernels. Only these know the position.
+    void attention_steps(const Attention& layer, std::size_t position);
     Tensor mlp(const Layer& layer, const Tensor& x);
 
     // Starts one kernel, with its arguments in the order of its register.cu.
@@ -123,6 +134,9 @@ class Engine {
     EngineSettings settings_;
     std::unordered_map<std::string, const Kernel*> kernels_;
     Stream stream_;
+    std::unique_ptr<KernelGraph> graph_;
+    std::optional<std::size_t> graph_position_;  // the token that graph_ is ready for
+    KernelGraph* recording_ = nullptr;           // the graph that is being recorded now
 
     std::vector<Layer> layers_;
     std::vector<Tensor> embedding_;  // codes and scales, in CPU memory

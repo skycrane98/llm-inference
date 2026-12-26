@@ -46,6 +46,9 @@ Engine::Engine(ModelMemory& memory, EngineSettings settings)
     if ((settings_.fuse_deltanet || settings_.fuse_attention) && !settings_.merge_matrices) {
         throw std::invalid_argument("the fused kernels need merge_matrices");
     }
+    if (settings_.use_graph && !settings_.fuse_attention) {
+        throw std::invalid_argument("use_graph needs fuse_attention");
+    }
     if (const auto missing = memory.missing_weights(); !missing.empty()) {
         throw std::invalid_argument("weight " + missing.front() + " was not uploaded");
     }
@@ -139,6 +142,9 @@ Engine::Engine(ModelMemory& memory, EngineSettings settings)
                      cudaMemcpyHostToDevice),
           "copy the RoPE frequencies");
     reset();
+    if (settings_.use_graph) {
+        prepare_graph(0);  // it needs GPU memory: if there is too little, fail now, not later
+    }
 }
 
 Engine::Matrix Engine::matrix(const std::string& name) const {
@@ -292,6 +298,32 @@ const std::vector<float>& Engine::scores() const {
 void Engine::add(int token, bool with_scores) {
     has_scores_ = false;
     look_up(token, x_[0]);
+    if (settings_.use_graph) {
+        prepare_graph(position_);
+        graph_->launch(stream_.get());
+    } else {
+        run_layers();
+    }
+    if (with_scores) {
+        run("rms_norm", {x_.back(), final_norm_, mlp_.normed}, {settings_.norm_eps});
+        multiply(output_layer_, mlp_.normed, scores_on_gpu_);
+    }
+    if (settings_.use_graph && position_ + 1 < memory_.plan().max_context) {
+        // While the GPU is busy, so it costs no time. This must come before the copy: the CPU
+        // usually waits there until the GPU has finished.
+        prepare_graph(position_ + 1);
+    }
+    if (with_scores) {
+        check(cudaMemcpyAsync(scores_.data(), scores_on_gpu_.data, scores_on_gpu_.bytes(),
+                              cudaMemcpyDeviceToHost, stream_.get()),
+              "copy the scores");
+    }
+    stream_.wait();
+    ++position_;
+    has_scores_ = with_scores;
+}
+
+void Engine::run_layers() {
     for (std::size_t i = 0; i < layers_.size(); ++i) {
         const Layer& layer = layers_[i];
         const Tensor& x = x_[i];
@@ -303,16 +335,39 @@ void Engine::add(int token, bool with_scores) {
         run("rms_norm", {mlp_.after_mixer, layer.mlp_norm, mlp_.normed}, {settings_.norm_eps});
         run("residual_add", {mlp_.after_mixer, mlp(layer, mlp_.normed), x_[i + 1]});
     }
-    if (with_scores) {
-        run("rms_norm", {x_.back(), final_norm_, mlp_.normed}, {settings_.norm_eps});
-        multiply(output_layer_, mlp_.normed, scores_on_gpu_);
-        check(cudaMemcpyAsync(scores_.data(), scores_on_gpu_.data, scores_on_gpu_.bytes(),
-                              cudaMemcpyDeviceToHost, stream_.get()),
-              "copy the scores");
+}
+
+void Engine::prepare_graph(std::size_t position) {
+    if (graph_position_ == position) {
+        return;
     }
-    stream_.wait();
-    ++position_;
-    has_scores_ = with_scores;
+    const auto record = [&](KernelGraph& graph, const std::function<void()>& launches) {
+        recording_ = &graph;
+        try {
+            graph.record(stream_.get(), launches);
+        } catch (...) {
+            recording_ = nullptr;
+            throw;
+        }
+        recording_ = nullptr;
+    };
+    graph_position_.reset();  // in case something fails halfway
+    if (!graph_) {
+        auto graph = std::make_unique<KernelGraph>();
+        record(*graph, [&] { run_layers(); });
+        graph->prepare();
+        graph_ = std::move(graph);  // only now, so that a failure leaves nothing half done
+    }
+    KernelGraph changes;
+    record(changes, [&] {
+        for (const Layer& layer : layers_) {
+            if (const auto* attention = std::get_if<Attention>(&layer.mixer)) {
+                attention_steps(*attention, position);
+            }
+        }
+    });
+    graph_->update(changes);
+    graph_position_ = position;
 }
 
 // The embedding table is in CPU memory. Only one row is needed: unpack it here and copy it.
@@ -341,16 +396,7 @@ Tensor Engine::attention(const Attention& layer, const Tensor& x) {
         multiply(layer.q_proj, x, t.projected);
     }
     if (settings_.fuse_attention) {
-        run("attention_prepare",
-            {t.projected, t.keys, t.values, layer.q_norm, layer.k_norm, frequencies_, layer.keys,
-             layer.values, t.rotated_queries},
-            {position, eps});
-        const std::size_t tokens = position_ + 1;
-        const std::size_t count = std::min((tokens + kChunk - 1) / kChunk, kMaxChunks);
-        const Tensor chunks = part(t.chunks, 0, {count, t.chunks.shape[1], t.chunks.shape[2]});
-        run("attention_chunks", {t.rotated_queries, layer.keys, layer.values, chunks},
-            {static_cast<double>(tokens)});
-        run("attention_finish", {chunks, t.projected, t.gated});
+        attention_steps(layer, position_);
         multiply(layer.o_proj, t.gated, mlp_.change);
         return mlp_.change;
     }
@@ -376,6 +422,27 @@ Tensor Engine::attention(const Attention& layer, const Tensor& x) {
     run("output_gate", {t.mixed, t.gate, t.gated});
     multiply(layer.o_proj, t.gated, mlp_.change);
     return mlp_.change;
+}
+
+void Engine::attention_steps(const Attention& layer, std::size_t position) {
+    const auto& t = attention_;
+    const auto run_marked = [&](const char* kernel, std::initializer_list<Tensor> tensors,
+                                std::initializer_list<double> numbers) {
+        run(kernel, tensors, numbers);
+        if (recording_ != nullptr) {
+            recording_->mark_last(stream_.get());
+        }
+    };
+    run_marked("attention_prepare",
+               {t.projected, t.keys, t.values, layer.q_norm, layer.k_norm, frequencies_, layer.keys,
+                layer.values, t.rotated_queries},
+               {static_cast<double>(position), settings_.norm_eps});
+    const std::size_t tokens = position + 1;
+    const std::size_t count = std::min((tokens + kChunk - 1) / kChunk, kMaxChunks);
+    const Tensor chunks = part(t.chunks, 0, {count, t.chunks.shape[1], t.chunks.shape[2]});
+    run_marked("attention_chunks", {t.rotated_queries, layer.keys, layer.values, chunks},
+               {static_cast<double>(tokens)});
+    run_marked("attention_finish", {chunks, t.projected, t.gated}, {});
 }
 
 Tensor Engine::deltanet(const DeltaNet& layer, const Tensor& x) {
