@@ -7,8 +7,10 @@ import numpy as np
 import pytest
 from conftest import QWEN_27B
 
-from llm_inference.model.config import ModelConfig, parse_config
-from llm_inference.model.weights import EMBEDDING, OUTPUT_LAYER
+from llm_inference.model.config import ModelConfig, load_config, parse_config
+from llm_inference.model.weights import EMBEDDING, OUTPUT_LAYER, expected_shapes
+from llm_inference.quant.checkpoint import Int4Checkpoint
+from llm_inference.quant.int4 import Int4Matrix
 
 pytestmark = pytest.mark.gpu
 
@@ -157,8 +159,8 @@ def test_plan_of_the_27b(runtime, native):
     assert plan.recurrent_state == 150_994_944
     # 48 layers x 3 tokens x 10240 channels x 2 bytes
     assert plan.conv_state == 2_949_120
-    # One row of the embedding table is 5120 numbers x 2 bytes
-    assert plan.cpu_weights == 248320 * 10240
+    # One row of the embedding table is 5120 numbers x 4.5 bits
+    assert plan.cpu_weights == 248320 * 2880
     assert plan.gpu_weights / 1e9 == pytest.approx(14.4, abs=0.05)  # the size used for all ceilings
 
 
@@ -213,3 +215,23 @@ def test_loading_and_unloading_does_not_leak(runtime, native):
     # 50 leaks of this size would be impossible to miss.
     assert size > 100 * MIB
     assert native.free_gpu_memory() == before
+
+
+@pytest.mark.model
+def test_the_27b_reads_back_identical(runtime, models_dir):
+    folder = models_dir / "Qwen3.8-27B-INT4"
+    if not folder.exists():
+        pytest.skip(f"{folder} not found, see docs/steps/06-int4-weights.md")
+    memory = runtime.load_int4(folder, max_context=4096)
+    config = load_config(folder)
+    checkpoint = Int4Checkpoint(folder, config)
+    for name in expected_shapes(config):
+        weight, arrays = checkpoint.tensor(name), memory.read_back(name)
+        if isinstance(weight, Int4Matrix):
+            assert_same_bits(arrays, [weight.codes.numpy(), weight.scales.numpy()])
+        else:
+            loaded = runtime.from_bf16_bits(arrays[0]).float()
+            # The converter calculates A_log with a logarithm, which rounds. The model only uses
+            # exp(A_log), which a difference of 0.000001 changes by one part in a million.
+            tolerance = 1e-6 if name.endswith("A_log") else 0
+            assert (loaded - weight).abs().max() <= tolerance, name

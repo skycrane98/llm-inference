@@ -150,7 +150,7 @@ uv run python tests/golden/measure_outputs.py
 uv run pytest
 ```
 
-Expected: `209 passed`, in about 3 minutes.
+Expected: all pass, in 2 to 3 minutes.
 
 ### 6. Release the GPU
 
@@ -176,7 +176,7 @@ uv run python tools/gpu_lock.py release --task 07
 | Difference | -0.09% | -0.09% |
 | All tests | 242 passed | 242 passed |
 
-The numbers come from parts 2, 3 and 5. The tests with a second, smaller model were removed later, so part 5 now expects 209 instead of 242. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU.
+The numbers come from parts 2, 3 and 5. Tests were added and removed later, so part 5 now shows another number. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU.
 
 ## What we learned
 

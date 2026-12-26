@@ -31,7 +31,7 @@ A program normally asks for memory when it needs it. Our engine knows everything
 
 Only the KV cache grows with the context. That gives the longest possible context: take the free memory, subtract everything else, and divide by 64 KiB.
 
-The **embedding table** (2,425 MiB) stays in CPU memory. It turns a token number into a vector, so each token needs one row of it, which is 10 KB.
+The **embedding table** (682 MiB) stays in CPU memory. It turns a token number into a vector, so each token needs one row of it, which is 3 KB.
 
 Later steps still have to decide whether some matrices need more than INT4. The weights would then be larger.
 
@@ -72,7 +72,7 @@ If any of these bytes has changed after the run, the kernel wrote outside of its
 
 **7. [`model_memory.cpp`](../../cpp/runtime/model_memory.cpp): the real memory.** The constructor checks the plan and then allocates five large pieces: weights, KV cache, DeltaNet memory, convolution inputs and scratch. Nothing is allocated later. `missing_weights` lists weights that were never uploaded. `reset_state` clears the DeltaNet part, but not the KV cache: old entries there are never read.
 
-**8. [`runtime.py`](../../python/llm_inference/runtime.py): the connection to the model files.** `weight_specs` decides the format and place of each weight. `load_bf16` loads a complete model. NumPy does not know BF16, so the bits travel as `uint16`.
+**8. [`runtime.py`](../../python/llm_inference/runtime.py): the connection to the model files.** `weight_specs` decides the format and place of each weight. `load_int4`, added in [step 09](09-kernels-mlp.md), loads a complete model. NumPy does not know BF16, so the bits travel as `uint16`.
 
 **9. [`kernel_testing.py`](../../tests/kernel_testing.py): the test helper.** `check_kernel` runs a kernel and a reference function on the same data, and compares them with the relative error from [step 04](04-reference-attention.md#how-the-error-is-calculated). Arrays that the kernel should write are first filled with NaN ("not a number"), so a forgotten element cannot be right by accident. The reference runs on the CPU, because [step 05](05-reference-deltanet.md#why-the-gpu-differs-more) showed that PyTorch on the GPU is sometimes less exact.
 
@@ -100,7 +100,7 @@ The table also answers a second question: should the plan keep some memory free 
 | Choice | Reason |
 |---|---|
 | Scratch of 64 MiB | One token needs little: the scores take 1 MB, and all other vectors at most 35 KB each. The rest is for handling several prompt tokens at once, and is only 0.3% of the GPU memory. A later step can change it. |
-| Embedding table in CPU memory | It saves 2,425 MiB on the GPU, enough for 38,800 more tokens of context. If the model also uses this table as its output layer, it goes to the GPU. |
+| Embedding table in CPU memory | It saves 682 MiB on the GPU, enough for 10,900 more tokens of context. If the model also uses this table as its output layer, it goes to the GPU. |
 | Weights read back only after all uploads | A test that reads each weight directly after its upload would not notice that the next one overwrites it. |
 
 ### Do the tests find mistakes?
@@ -136,7 +136,7 @@ uv run python tools/gpu_lock.py acquire --task 08
 uv run pytest tests/runtime
 ```
 
-Expected: `27 passed`, in about 5 seconds.
+Expected: all pass, in about 30 seconds.
 
 ### 2. Read the memory budget
 
@@ -157,7 +157,7 @@ GPU memory for 32768 tokens of context
   Free now               23151.0 MiB
 Longest context that the memory allows: 147047 tokens
 CPU memory
-  Embedding table         2425.0 MiB
+  Embedding table          682.0 MiB
 This fits.
 ```
 
@@ -194,7 +194,7 @@ uv run python tools/gpu_lock.py release --task 08
 | Free GPU memory | 23,151 MiB | 23,151 MiB |
 | Longest context, 27B at INT4 | 147,047 tokens | 147,047 tokens |
 
-The numbers come from parts 1 and 2. One test, with the weights of a smaller model, was removed later, so part 1 now expects 27 instead of 28. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. This step has no speed result, so there is no file for `results/`.
+The numbers come from parts 1 and 2. Tests were added and removed later, so part 1 can show another number. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU. This step has no speed result, so there is no file for `results/`.
 
 ## What we learned
 
