@@ -48,7 +48,7 @@ def random_matrix(rows: int, columns: int) -> Int4Matrix:
 
 
 @pytest.mark.parametrize("variant", NORM_VARIANTS)
-@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("size", [*SIZES, 1025])  # one more than the threads of a block
 @pytest.mark.parametrize("vectors", [1, 3, 257])
 def test_rms_norm(vectors, size, variant):
     def reference(x, weight, eps):
