@@ -38,6 +38,7 @@ class Variant:
     sample_on_gpu: bool = False  # choose the next token on the GPU
     batch_prompts: bool = False  # process many prompt tokens at once
     round_prompt_inputs: bool = False  # and round the inputs of their matrices to INT8
+    chunk_deltanet: bool = False  # update DeltaNet's table for 64 prompt tokens at once
 
 
 _FAST_KERNELS = {"int4_matvec": "wide", "rms_norm": "parallel"}
@@ -79,7 +80,10 @@ KERNEL_VARIANTS["tiled-attention"] = replace(
     KERNEL_VARIANTS["batched-prompt"],
     kernels=KERNEL_VARIANTS["batched-prompt"].kernels | {"attention_batch": "tiles"},
 )
-NEWEST_VARIANT = "tiled-attention"
+KERNEL_VARIANTS["chunked-deltanet"] = replace(
+    KERNEL_VARIANTS["tiled-attention"], chunk_deltanet=True
+)
+NEWEST_VARIANT = "chunked-deltanet"
 
 
 def rope_frequencies(config: ModelConfig) -> list[float]:
@@ -128,6 +132,7 @@ class CudaEngine:
             variant.sample_on_gpu,
             variant.batch_prompts,
             variant.round_prompt_inputs,
+            variant.chunk_deltanet,
         )
         self._stats = EngineStats()
 

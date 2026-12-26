@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "kernels/prefill/prefill.h"
 #include "runtime/engine.h"
 #include "runtime/gpu.h"
 
@@ -13,6 +14,7 @@ namespace {
 
 // Tokens at once. On the 27B, 256 are 2% slower. The arrays below need 163 MiB for 512.
 constexpr std::size_t kMaxBatch = 512;
+constexpr std::size_t kChunk = 64;  // tokens at once in state_chunks
 constexpr std::size_t kGroup = 32;  // inputs that share one scale, see round_inputs
 
 // The first rows of a larger array, with another shape.
@@ -56,6 +58,24 @@ void Engine::reserve_batch() {
               .rounded = scratch({tokens, widest_input / 4}),  // INT8 instead of FP32
               .input_scales = scratch({tokens, widest_input / kGroup}),
               .starts = scratch({tokens, widest_input / kGroup})};
+    if (settings_.chunk_deltanet) {
+        std::size_t heads = 0;
+        for (const Layer& layer : layers_) {
+            if (const auto* d = std::get_if<DeltaNet>(&layer.mixer)) {
+                const auto& table = d->memory.shape;
+                if (table[1] % 32 != 0 || table[1] > 128 || table[2] % 32 != 0) {
+                    throw std::invalid_argument(
+                        "chunk_deltanet needs keys of 32, 64, 96 or 128 numbers, and values with a "
+                        "multiple of 32");
+                }
+                heads = std::max(heads, table[0]);
+            }
+        }
+        if (heads > 0) {
+            const std::size_t chunks = (tokens + kChunk - 1) / kChunk;
+            batch_.chunk_matrices = scratch({chunks * heads, chunk_matrices_size()});
+        }
+    }
     embedded_.resize(tokens * hidden_size_);
 }
 
@@ -109,8 +129,17 @@ void Engine::add_many(std::span<const int> tokens, bool with_scores) {
             const Tensor gated = first(batch_.gated, {count, d.in_proj_z.rows()});
             multiply_many(d.in_proj_all, normed, projected);
             run("conv_silu_batch", {projected, d.conv, d.conv_inputs, active});
-            run("state_steps", {d.memory, active, projected, d.a_log, d.dt_bias, d.norm, gated},
-                {kL2Eps, eps});
+            if (settings_.chunk_deltanet) {
+                const std::size_t chunks = (count + kChunk - 1) / kChunk;
+                const Tensor matrices = first(batch_.chunk_matrices,
+                                              {chunks * d.memory.shape[0], chunk_matrices_size()});
+                run("state_chunks",
+                    {d.memory, active, projected, d.a_log, d.dt_bias, d.norm, matrices, gated},
+                    {kL2Eps, eps});
+            } else {
+                run("state_steps", {d.memory, active, projected, d.a_log, d.dt_bias, d.norm, gated},
+                    {kL2Eps, eps});
+            }
             multiply_many(d.out_proj, gated, change);
         }
         run("residual_add", {x, change, x});

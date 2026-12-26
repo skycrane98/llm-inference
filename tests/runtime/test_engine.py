@@ -63,22 +63,25 @@ KERNEL_VARIANTS = [
     "batched-prompt-fp32",
     "batched-prompt",
     "tiled-attention",
+    "chunked-deltanet",
 ]
 
 
 # The versions that round the inputs of a prompt's matrices to INT8.
-ROUNDED_VARIANTS = ["batched-prompt", "tiled-attention"]
+ROUNDED_VARIANTS = ["batched-prompt", "tiled-attention", "chunked-deltanet"]
 
 
 @pytest.fixture
-def tiles_without_rounding(monkeypatch) -> str:
-    """The newest attention for prompts in FP32. Rounding would hide small mistakes in it."""
+def without_rounding(monkeypatch) -> list[str]:
+    """The newest kernels for prompts in FP32. Rounding would hide small mistakes in them."""
     from llm_inference import cuda
 
-    name = "tiled-attention-fp32"
-    exact = dataclasses.replace(cuda.KERNEL_VARIANTS["tiled-attention"], round_prompt_inputs=False)
-    monkeypatch.setitem(cuda.KERNEL_VARIANTS, name, exact)
-    return name
+    names = []
+    for variant in ("tiled-attention", "chunked-deltanet"):
+        exact = dataclasses.replace(cuda.KERNEL_VARIANTS[variant], round_prompt_inputs=False)
+        names.append(f"{variant}-fp32")
+        monkeypatch.setitem(cuda.KERNEL_VARIANTS, names[-1], exact)
+    return names
 
 
 def calculate(engine, prompt: list[int], count: int) -> golden.Outputs:
@@ -190,11 +193,18 @@ def test_small_model_equals_pytorch(small_model, variant):
 
 
 @pytest.mark.parametrize(
-    "variant", ["graph", "gpu-sampling", "batched-prompt-fp32", "tiled-attention-fp32"]
+    "variant",
+    [
+        "graph",
+        "gpu-sampling",
+        "batched-prompt-fp32",
+        "tiled-attention-fp32",
+        "chunked-deltanet-fp32",
+    ],
 )
 @pytest.mark.parametrize("tokens", [12, 1100])  # 1100: more than fit into one batch
 def test_a_prompt_at_once_equals_one_token_at_a_time(
-    small_model, tiles_without_rounding, variant, tokens
+    small_model, without_rounding, variant, tokens
 ):
     from llm_inference.cuda import CudaEngine
 
@@ -218,7 +228,8 @@ def test_a_prompt_at_once_equals_one_token_at_a_time(
         assert generate(engine, 8) == reply
 
 
-@pytest.mark.parametrize("variant", ROUNDED_VARIANTS)
+# Not "chunked-deltanet": its chunks begin at other tokens then, and the last digits differ.
+@pytest.mark.parametrize("variant", ["batched-prompt", "tiled-attention"])
 def test_rounded_prompts_do_not_depend_on_the_batches(small_model, variant):
     """Batches of other sizes, and at other positions, calculate the same for each token."""
     from llm_inference.cuda import CudaEngine
@@ -577,7 +588,7 @@ def test_the_27b_calculates_the_saved_scores(models_dir):
 
 
 @pytest.mark.model
-def test_the_27b_with_a_prompt_in_batches(models_dir, tiles_without_rounding):
+def test_the_27b_with_a_prompt_in_batches(models_dir, without_rounding):
     from llm_inference.cuda import CudaEngine
 
     target, summary = golden.outputs_path(models_dir), golden.summary_path()
@@ -586,7 +597,7 @@ def test_the_27b_with_a_prompt_in_batches(models_dir, tiles_without_rounding):
     saved, info = golden.load(target, summary)
     long_prompt = (saved.prompt * 18)[:1100]  # more than two batches
     long_scores = None
-    limits = dict.fromkeys(["batched-prompt-fp32", tiles_without_rounding], SCORE_LIMIT)
+    limits = dict.fromkeys(["batched-prompt-fp32", *without_rounding], SCORE_LIMIT)
     limits |= dict.fromkeys(ROUNDED_VARIANTS, ROUNDED_SCORE_LIMIT)
     for variant, limit in limits.items():
         gc.collect()
