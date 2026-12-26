@@ -169,14 +169,14 @@ uv run python tools/gpu_lock.py release --task 07
 
 | Measurement | Agent's trial | Official |
 |---|---|---|
-| Check: largest of the seven errors | 0 | not measured |
-| Check: generated tokens | the same | not measured |
-| Perplexity, ours | 6.0372 | not measured |
-| Perplexity, llama.cpp | 6.0426 | not measured |
-| Difference | -0.09% | not measured |
-| All tests | 242 passed | not measured |
+| Check: largest of the seven errors | 0 | 0 |
+| Check: generated tokens | the same | the same |
+| Perplexity, ours | 6.0372 | 6.0372 |
+| Perplexity, llama.cpp | 6.0426 | 6.0426 |
+| Difference | -0.09% | -0.09% |
+| All tests | 242 passed | 242 passed |
 
-The numbers come from parts 2, 3 and 5.
+The numbers come from parts 2, 3 and 5. Official results recorded on 2026-12-25, on an RTX 5090 Laptop GPU.
 
 ## What we learned
 
