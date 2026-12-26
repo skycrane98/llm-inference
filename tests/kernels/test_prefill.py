@@ -19,6 +19,7 @@ pytestmark = pytest.mark.gpu
 
 LIMIT = 0.00005  # as for the other kernels, see docs/steps/06-int4-weights.md
 L2_EPS = 1e-6
+CHUNK_MATRICES = 2 * 64 * 64 + 4 * 64  # numbers per head and chunk, see deltanet_chunks.cu
 
 
 def random(*shape: int, seed: int = 0) -> torch.Tensor:
@@ -241,6 +242,38 @@ def test_state_steps(heads, key_heads, key_dim, value_dim, tokens):
     )
 
 
+# Chunks of 64 tokens: one, partly filled ones, several.
+@pytest.mark.parametrize("tokens", [1, 2, 63, 64, 65, 150])
+@pytest.mark.parametrize(
+    ("heads", "key_heads", "key_dim", "value_dim"),
+    [(48, 16, 128, 128), (2, 2, 32, 32), (6, 2, 64, 96), (3, 1, 96, 160)],
+)
+# How fast the table fades: hardly at all, normally, and almost completely with every token.
+@pytest.mark.parametrize("speed", [-8.0, 0.0, 6.0])
+def test_state_chunks(heads, key_heads, key_dim, value_dim, tokens, speed):
+    """Equals state_steps, which goes through the tokens one after the other."""
+    keys, values = key_heads * key_dim, heads * value_dim
+    channels = 2 * keys + values
+    active = random(tokens, channels, seed=1)
+    active[:, : 2 * keys] *= 0.001  # short enough that l2_eps matters
+    inputs = {
+        "memory": random(heads, key_dim, value_dim),
+        "active": active,
+        "projected": random(tokens, channels + values + 2 * heads, seed=2),
+        "a_log": (random(heads, seed=3) * 0.1 + speed).bfloat16(),
+        "dt_bias": random(heads, seed=4).bfloat16(),
+        "norm_weight": random(value_dim, seed=5).bfloat16(),
+        "out": torch.full((tokens, values), torch.nan),
+    }
+    numbers = {"l2_eps": L2_EPS, "norm_eps": 1e-5}
+    expected, _ = run_kernel("state_steps", "simple", inputs, numbers)
+    matrices = torch.full(((tokens + 63) // 64 * heads, CHUNK_MATRICES), torch.nan)
+    result, _ = run_kernel("state_chunks", "simple", inputs | {"matrices": matrices}, numbers)
+    for name in ("memory", "out"):
+        assert not result[name].isnan().any()
+        assert relative_error(result[name], expected[name]) <= LIMIT, name
+
+
 # The tiles have versions for 4, 6 and 8 query heads per key/value head. Numbers in between are
 # rounded up.
 HEADS = [
@@ -371,6 +404,16 @@ SIZES = {
         "norm_weight": (8,),
         "out": (3, 16),
     },
+    "state_chunks": {
+        "memory": (2, 32, 64),
+        "active": (65, 192),
+        "projected": (65, 324),
+        "a_log": (2,),
+        "dt_bias": (2,),
+        "norm_weight": (64,),
+        "matrices": (4, CHUNK_MATRICES),
+        "out": (65, 128),
+    },
     "attention_prepare_batch": {
         "projected": (3, 384),
         "q_norm": (32,),
@@ -389,6 +432,7 @@ SIZES = {
     },
 }
 NUMBERS = {
+    "state_chunks": {"l2_eps": L2_EPS, "norm_eps": 1e-6},
     "state_steps": {"l2_eps": L2_EPS, "norm_eps": 1e-6},
     "attention_prepare_batch": {"position": 0, "eps": 1e-6},
     "attention_batch": {"position": 0},
@@ -439,6 +483,14 @@ def test_the_right_sizes_are_accepted(kernel):
         ("state_steps", {"a_log": (3,)}, {}, "per head"),
         ("state_steps", {"norm_weight": (7,)}, {}, "per column"),
         ("state_steps", {"out": (3, 15)}, {}, "out must"),
+        ("state_chunks", {"memory": (2, 32, 48)}, {}, "multiples of 32"),
+        ("state_chunks", {"memory": (2, 160, 64)}, {}, "multiples of 32"),
+        ("state_chunks", {"active": (65, 224)}, {}, "serve"),
+        ("state_chunks", {"projected": (65, 323)}, {}, "projected must"),
+        ("state_chunks", {"dt_bias": (3,)}, {}, "per head"),
+        ("state_chunks", {"norm_weight": (32,)}, {}, "per column"),
+        ("state_chunks", {"matrices": (2, CHUNK_MATRICES)}, {}, "matrices must"),
+        ("state_chunks", {"out": (64, 128)}, {}, "out must"),
         ("attention_prepare_batch", {"value_cache": (2, 9, 32)}, {}, "both caches"),
         ("attention_prepare_batch", {"queries": (3, 4, 31)}, {}, "queries must"),
         ("attention_prepare_batch", {"projected": (3, 383)}, {}, "projected must"),
