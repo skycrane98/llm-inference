@@ -1,6 +1,6 @@
 # Step 03: How fast is llama.cpp?
 
-**Task:** 03 · **PR:** PRLINK · **Previous step:** [14, Reading the INT4 weights fast](14-opt-int4-gemv.md)
+**Task:** 03 · **PR:** [#21](https://github.com/skycrane98/llm-inference/pull/21) · **Previous step:** [14, Reading the INT4 weights fast](14-opt-int4-gemv.md)
 
 This step was done after step 14, although its number is lower.
 
