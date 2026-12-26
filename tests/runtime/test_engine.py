@@ -193,10 +193,11 @@ def test_a_restored_snapshot_continues_identically(engine):
         assert np.array_equal(engine.logits(), expected[1])
 
 
-def test_fused_kernels_need_merged_matrices(small_model, monkeypatch):
+@pytest.mark.parametrize("fused", ["fuse_deltanet", "fuse_attention"])
+def test_fused_kernels_need_merged_matrices(small_model, monkeypatch, fused):
     from llm_inference import cuda
 
-    monkeypatch.setitem(cuda.KERNEL_VARIANTS, "wrong", cuda.Variant({}, fuse_deltanet=True))
+    monkeypatch.setitem(cuda.KERNEL_VARIANTS, "wrong", cuda.Variant({}, **{fused: True}))
     with pytest.raises(ValueError, match="merge_matrices"):
         cuda.CudaEngine("wrong").load(small_model, max_context=20)
 

@@ -53,7 +53,7 @@ def test_every_result_is_there(small):
     for i in range(3):
         expected[f"layers.{i}.memory"] = (6, 32, 32)
         expected[f"layers.{i}.conv_inputs"] = (3, 2 * 2 * 32 + 6 * 32)
-    expected |= {"layers.3.keys": (2, 12, 16), "layers.3.values": (2, 12, 16)}
+    expected |= {"layers.3.keys": (2, 12, 32), "layers.3.values": (2, 12, 32)}
     expected |= {f"layers.{i}.output": (12, c.hidden_size) for i in range(4)}
     assert {name: tuple(t.shape) for name, t in outputs.tensors.items()} == expected
 

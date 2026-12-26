@@ -81,7 +81,7 @@ uv run python tools/gpu_lock.py acquire --task 16
 uv run pytest tests/kernels/test_deltanet_kernels.py tests/runtime/test_engine.py -s
 ```
 
-Expected: `162 passed` in one to two minutes. For three layers of the 27B, it prints the errors with the single kernels (`fused: False`) and with the new ones (`fused: True`).
+Expected: `162 passed` (more after later steps) in one to two minutes. For three layers of the 27B, it prints the errors with the single kernels (`fused: False`) and with the new ones (`fused: True`).
 
 ### 2. Measure
 
@@ -102,7 +102,7 @@ uv run python tools/gpu_lock.py release --task 16
 | If you see | Do this |
 |---|---|
 | `incompatible function arguments` | The build is older than this step: do part 1 |
-| `fuse_deltanet needs merge_matrices` | You made your own version in `cuda.py`. Set both to `True` |
+| `the fused kernels need merge_matrices` | You made your own version in `cuda.py`. Set `merge_matrices` to `True`, too |
 
 ## Results
 
