@@ -39,6 +39,9 @@ Tensor part(const Tensor& tensor, std::size_t start, Shape shape) {
 
 Engine::Engine(ModelMemory& memory, EngineSettings settings)
     : memory_(memory), settings_(std::move(settings)) {
+    if (settings_.fuse_deltanet && !settings_.merge_matrices) {
+        throw std::invalid_argument("fuse_deltanet needs merge_matrices");
+    }
     if (const auto missing = memory.missing_weights(); !missing.empty()) {
         throw std::invalid_argument("weight " + missing.front() + " was not uploaded");
     }
