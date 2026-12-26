@@ -1,6 +1,6 @@
 # Step 16: DeltaNet's memory in one pass
 
-**Task:** 16 · **PR:** PRLINK · **Previous step:** [15, Fewer and larger kernels](15-opt-fusion.md)
+**Task:** 16 · **PR:** [#23](https://github.com/skycrane98/llm-inference/pull/23) · **Previous step:** [15, Fewer and larger kernels](15-opt-fusion.md)
 
 ## In short
 
