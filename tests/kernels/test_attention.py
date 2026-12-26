@@ -334,7 +334,7 @@ def test_fused_attention_with_long_context(tokens):
     queries, projected = random(heads, size, seed=1), random(heads * 2 * size, seed=3)
     attention = scores_reference(queries, cache, tokens).softmax(dim=-1)
     expected = mix_reference(attention, cache) * projected.view(heads, 2, size)[:, 1].sigmoid()
-    chunks = min((tokens + 63) // 64, 80)  # as in engine.cpp
+    chunks = min((tokens + 15) // 16, 80)  # as in engine.cpp
     runs = [fused_attention(queries, cache, cache, projected, tokens, chunks) for _ in range(5)]
     error = relative_error(runs[-1][0], expected)
     time = torch.tensor([seconds for _, seconds in runs]).median() * 1e6

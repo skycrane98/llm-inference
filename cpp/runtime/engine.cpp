@@ -15,9 +15,10 @@ namespace {
 
 using Shape = std::vector<std::size_t>;
 
-// attention_chunks: a chunk has 64 tokens. With more than 80 * 64 tokens, the chunks grow instead,
-// because the GPU's 82 core clusters are then busy with 4 blocks each.
-constexpr std::size_t kChunk = 64, kMaxChunks = 80;
+// attention_chunks splits the tokens so far into chunks of 16. Smaller ones were not faster. With
+// more than 80 * 16 tokens, the chunks grow instead: with the 4 key/value heads of the 27B, 80
+// chunks are 320 blocks, about 4 for each of the GPU's 82 core clusters.
+constexpr std::size_t kChunk = 16, kMaxChunks = 80;
 constexpr double kL2Eps = 1e-6;  // written into Hugging Face's code, not in config.json
 
 // The same memory with another shape.
