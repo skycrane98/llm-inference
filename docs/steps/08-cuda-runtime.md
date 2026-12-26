@@ -25,9 +25,9 @@ A program normally asks for memory when it needs it. Our engine knows everything
 | Weights | all tensors except the embedding table | 13,749.7 MiB |
 | KV cache | 16 layers × 2 (keys and values) × 4 heads × 256 numbers × 2 bytes = 64 KiB per token | 2,048 MiB |
 | DeltaNet memory | 48 layers × 48 heads × 128 × 128 numbers × 4 bytes | 144 MiB |
-| Convolution inputs | 48 layers × 3 tokens × 10,240 numbers × 2 bytes | 2.8 MiB |
+| Convolution inputs | 48 layers × 3 tokens × 10,240 numbers × 4 bytes | 5.6 MiB |
 | Scratch | results that live only while one token is calculated | 64 MiB |
-| **Total** | | **16,008.6 MiB** |
+| **Total** | | **16,011.4 MiB** |
 
 Only the KV cache grows with the context. That gives the longest possible context: take the free memory, subtract everything else, and divide by 64 KiB.
 
@@ -151,15 +151,17 @@ GPU memory for 32768 tokens of context
   Weights                13749.7 MiB
   KV cache                2048.0 MiB
   DeltaNet memory          144.0 MiB
-  Convolution inputs         2.8 MiB
+  Convolution inputs         5.6 MiB
   Scratch                   64.0 MiB
-  Total                  16008.6 MiB
+  Total                  16011.4 MiB
   Free now               23151.0 MiB
-Longest context that the memory allows: 147047 tokens
+Longest context that the memory allows: 147002 tokens
 CPU memory
   Embedding table          682.0 MiB
 This fits.
 ```
+
+The convolution inputs take 4 bytes per number since [step 11](11-kernels-deltanet.md). The results recorded below are from before that, with 2 bytes and a longest context of 147,047 tokens.
 
 Try `--context 200000`, and then `--format bf16`. Neither fits.
 
@@ -200,7 +202,7 @@ The numbers come from parts 1 and 2. Tests were added and removed later, so part
 
 - **A full GPU does not fail on Windows, it gets slow.** The only protection is to calculate first.
 - **Measure before adding a safety margin.** Ours would have cost 8,192 tokens of context for nothing.
-- **The memory allows a long context, but speed is another question.** Every token reads the whole used part of the KV cache, so a full cache of 147,047 tokens means about 9.6 GB more to read per token, on top of 14.4 GB of weights.
+- **The memory allows a long context, but speed is another question.** Every token reads the whole used part of the KV cache, so a full cache of about 147,000 tokens means about 9.6 GB more to read per token, on top of 14.4 GB of weights.
 - **Tests that pass separately can fail together.** The first version of one test assumed that the GPU was almost empty. In a run of all tests, PyTorch still kept 13,556 MiB reserved from earlier tests, although it no longer used them, and the test failed. The memory check itself was right: the 27B did not fit at that moment. The test now uses a fixed memory size.
 - **INT4 is still tested with random data.** The upload and the layout work, but real INT4 weights come with a later step.
 

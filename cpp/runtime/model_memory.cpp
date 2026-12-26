@@ -129,7 +129,7 @@ std::vector<Tensor> ModelMemory::state(std::size_t layer) const {
              DType::kF32,
              {shape_.value_heads, shape_.key_dim, shape_.value_dim}},
             {conv_state_.data() + index * conv_layer_bytes(shape_),
-             DType::kBF16,
+             DType::kF32,
              {shape_.conv_history, shape_.conv_channels}}};
 }
 
