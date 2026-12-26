@@ -27,6 +27,7 @@ EPS = 1e-6
 # 255 to 257 surround the block size of 256, where an off-by-one error would show.
 SIZES = [1, 255, 256, 257, 5120]
 
+NORM_VARIANTS = ["simple", "parallel"]
 MATVEC_VARIANTS = ["simple", "split", "wide"]
 
 
@@ -46,9 +47,10 @@ def random_matrix(rows: int, columns: int) -> Int4Matrix:
 # --- Each kernel alone, with random numbers ---
 
 
-@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("variant", NORM_VARIANTS)
+@pytest.mark.parametrize("size", [*SIZES, 1025])  # one more than the threads of a block
 @pytest.mark.parametrize("vectors", [1, 3, 257])
-def test_rms_norm(vectors, size):
+def test_rms_norm(vectors, size, variant):
     def reference(x, weight, eps):
         return {"out": RMSNorm(weight, eps)(x)}
 
@@ -56,7 +58,7 @@ def test_rms_norm(vectors, size):
     x = random(vectors, size) * torch.logspace(-3, 3, vectors)[:, None]
     check_kernel(
         "rms_norm",
-        "simple",
+        variant,
         inputs={"x": x, "weight": (random(size, seed=1) * 0.3).bfloat16()},
         outputs={"out": torch.empty_like(x)},
         reference=reference,
@@ -65,12 +67,13 @@ def test_rms_norm(vectors, size):
     )
 
 
-def test_rms_norm_uses_epsilon():
+@pytest.mark.parametrize("variant", NORM_VARIANTS)
+def test_rms_norm_uses_epsilon(variant):
     # Real vectors are so long that epsilon changes nothing. Here it decides the result, and for
     # an input of zeros it prevents a division by zero.
     x = torch.cat((random(1, 64) * 1e-3, torch.zeros(1, 64)))
     tensors = {"x": x, "weight": torch.zeros(64).bfloat16(), "out": torch.empty_like(x)}
-    out = run_kernel("rms_norm", "simple", tensors, {"eps": EPS})[0]["out"]
+    out = run_kernel("rms_norm", variant, tensors, {"eps": EPS})[0]["out"]
     assert relative_error(out[0], RMSNorm(torch.zeros(64), EPS)(x[0])) <= LIMIT
     assert relative_error(out[0], RMSNorm(torch.zeros(64), 1e-5)(x[0])) > 0.1
     assert torch.equal(out[1], torch.zeros(64))

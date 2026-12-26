@@ -8,12 +8,10 @@ void register_linear(KernelRegistry& registry) {
     constexpr Access kIn = Access::kIn;
     constexpr Access kOut = Access::kOut;
 
-    registry.add(
-        {"rms_norm",
-         "simple",
-         {{"x", DType::kF32, kIn}, {"weight", DType::kBF16, kIn}, {"out", DType::kF32, kOut}},
-         {"eps"},
-         rms_norm_simple});
+    const std::vector<TensorParam> rms_norm = {
+        {"x", DType::kF32, kIn}, {"weight", DType::kBF16, kIn}, {"out", DType::kF32, kOut}};
+    registry.add({"rms_norm", "simple", rms_norm, {"eps"}, rms_norm_simple});
+    registry.add({"rms_norm", "parallel", rms_norm, {"eps"}, rms_norm_parallel});
     const std::vector<TensorParam> int4_matvec = {{"x", DType::kF32, kIn},
                                                   {"codes", DType::kU8, kIn},
                                                   {"scales", DType::kF16, kIn},
