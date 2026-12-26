@@ -53,6 +53,7 @@ KERNEL_VARIANTS = [
     "fused-deltanet",
     "fused-attention",
     "graph",
+    "gpu-sampling",
 ]
 
 
@@ -353,20 +354,45 @@ def test_wrong_use_is_an_error(engine, small_model):
     ],
     ids=str,
 )
-def test_sampling_equals_the_reference(sampling):
+@pytest.mark.parametrize("function", ["choose_token", "choose_token_on_gpu"])
+def test_sampling_equals_the_reference(sampling, function):
     from llm_inference import _native
 
+    choose = getattr(_native, function)
     params = _native.SamplingParams(sampling.temperature, sampling.top_k, sampling.top_p, 0, False)
     scores = torch.randn(1000, generator=torch.Generator().manual_seed(0)) * 3
     scores[[10, 20]] = scores.max() + 1  # two equal ones, to show how ties are handled
     for random in np.linspace(0, 1, 500, endpoint=False):
-        ours = _native.choose_token(scores.numpy(), params, random)
+        ours = choose(scores.numpy(), params, random)
         if sampling.temperature == 0:
             assert ours == choose_token(scores, sampling, 0)
             continue
         ends = token_probabilities(scores, sampling).double().cumsum(dim=-1)
         expected = int(torch.searchsorted(ends, random * ends[-1].item(), right=True))
         assert ours == expected, random
+
+
+@pytest.mark.parametrize("n", [1, 511, 512, 513, 248_320])
+@pytest.mark.parametrize("values", ["different", "many equal ones", "all the same"])
+def test_sampling_on_the_gpu_equals_the_cpu(n, values):
+    from llm_inference import _native
+
+    scores = torch.randn(n, generator=torch.Generator().manual_seed(0)) * 4
+    if values != "different":
+        scores = scores.round() * (values == "many equal ones")
+    for temperature, top_k, top_p in (
+        (0, 0, 1),
+        (1, 0, 1),
+        (0.7, 20, 0.95),
+        (0.7, 0, 0.95),
+        (2, 700, 1),
+        (1, 0, 0),
+    ):
+        params = _native.SamplingParams(temperature, top_k, top_p, 0, False)
+        for random in (0, 0.123, 0.5, 0.77, 1 - 2**-53):
+            ours = _native.choose_token_on_gpu(scores.numpy(), params, random)
+            expected = _native.choose_token(scores.numpy(), params, random)
+            assert ours == expected, (temperature, top_k, top_p, random)
 
 
 def test_every_position_gets_its_own_random_number(engine):

@@ -9,6 +9,7 @@
 #include <memory>
 #include <vector>
 
+#include "kernels/sampling/sampling.h"
 #include "runtime/engine.h"
 
 namespace nb = nanobind;
@@ -75,6 +76,22 @@ int choose_token(const Scores& scores, const llm::SamplingParams& sampling, doub
     return llm::choose_token({scores.data(), scores.size()}, sampling, random);
 }
 
+int choose_token_on_gpu(const Scores& scores, const llm::SamplingParams& sampling, double random) {
+    const llm::GpuBuffer on_gpu(scores.size() * sizeof(float));
+    const llm::GpuBuffer memory(llm::sampling_memory(scores.size()));
+    const llm::Stream stream;
+    llm::check(cudaMemcpy(on_gpu.data(), scores.data(), scores.size() * sizeof(float),
+                          cudaMemcpyHostToDevice),
+               "copy the scores");
+    llm::choose_token_on_gpu(reinterpret_cast<const float*>(on_gpu.data()), scores.size(), sampling,
+                             random, memory.data(), stream.get());
+    stream.wait();
+    int token = 0;
+    llm::check(cudaMemcpy(&token, memory.data(), sizeof(token), cudaMemcpyDeviceToHost),
+               "copy the chosen token");
+    return token;
+}
+
 }  // namespace
 
 void bind_engine(nb::module_& m) {
@@ -94,6 +111,8 @@ void bind_engine(nb::module_& m) {
             "temperature"_a, "top_k"_a, "top_p"_a, "seed"_a, "ignore_stop_tokens"_a);
     m.def("choose_token", &choose_token, "scores"_a.noconvert(), "sampling"_a, "random"_a,
           "Choose a token. `random`, from 0 to 1, decides between the likely ones.");
+    m.def("choose_token_on_gpu", &choose_token_on_gpu, "scores"_a.noconvert(), "sampling"_a,
+          "random"_a, "The same as choose_token, on the GPU. For tests.");
     m.def("random_number", &llm::random_number, "seed"_a, "position"_a);
 
     nb::class_<llm::EngineSnapshot>(m, "EngineSnapshot")
@@ -105,13 +124,14 @@ void bind_engine(nb::module_& m) {
             [](llm::Engine* self, llm::ModelMemory& memory, double norm_eps,
                std::vector<float> rope_frequencies,
                std::unordered_map<std::string, std::string> kernel_variants, bool merge_matrices,
-               bool fuse_deltanet, bool fuse_attention, bool use_graph) {
-                new (self) llm::Engine(
-                    memory, {norm_eps, std::move(rope_frequencies), std::move(kernel_variants),
-                             merge_matrices, fuse_deltanet, fuse_attention, use_graph});
+               bool fuse_deltanet, bool fuse_attention, bool use_graph, bool sample_on_gpu) {
+                new (self)
+                    llm::Engine(memory, {norm_eps, std::move(rope_frequencies),
+                                         std::move(kernel_variants), merge_matrices, fuse_deltanet,
+                                         fuse_attention, use_graph, sample_on_gpu});
             },
             "memory"_a, "norm_eps"_a, "rope_frequencies"_a, "kernel_variants"_a, "merge_matrices"_a,
-            "fuse_deltanet"_a, "fuse_attention"_a, "use_graph"_a,
+            "fuse_deltanet"_a, "fuse_attention"_a, "use_graph"_a, "sample_on_gpu"_a,
             nb::keep_alive<1, 2>())  // the memory lives as long as the engine
         .def("reset", &llm::Engine::reset)
         .def("prefill", &prefill, "tokens"_a)

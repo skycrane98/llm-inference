@@ -35,6 +35,7 @@ class Variant:
     fuse_deltanet: bool = False  # two kernels for everything between DeltaNet's matrices
     fuse_attention: bool = False  # three kernels for everything between attention's matrices
     use_graph: bool = False  # start the kernels of all layers with a single call
+    sample_on_gpu: bool = False  # choose the next token on the GPU
 
 
 _FAST_KERNELS = {"int4_matvec": "wide", "rms_norm": "parallel"}
@@ -57,8 +58,16 @@ KERNEL_VARIANTS = {
         fuse_attention=True,
         use_graph=True,
     ),
+    "gpu-sampling": Variant(
+        _FAST_KERNELS,
+        merge_matrices=True,
+        fuse_deltanet=True,
+        fuse_attention=True,
+        use_graph=True,
+        sample_on_gpu=True,
+    ),
 }
-NEWEST_VARIANT = "graph"
+NEWEST_VARIANT = "gpu-sampling"
 
 
 def rope_frequencies(config: ModelConfig) -> list[float]:
@@ -104,6 +113,7 @@ class CudaEngine:
             variant.fuse_deltanet,
             variant.fuse_attention,
             variant.use_graph,
+            variant.sample_on_gpu,
         )
         self._stats = EngineStats()
 

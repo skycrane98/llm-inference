@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "kernels/sampling/sampling.h"
 #include "runtime/launch.h"
 
 namespace llm {
@@ -74,6 +75,7 @@ Engine::Engine(ModelMemory& memory, EngineSettings settings)
     embedded_.resize(hidden);
     scores_.resize(vocabulary);
     scores_on_gpu_ = scratch({vocabulary});
+    sampling_memory_ = scratch({sampling_memory(vocabulary) / sizeof(float)});
     // One array for all, so that the outputs of the layers can be read with one copy.
     const Tensor all = scratch({layers_.size() + 1, hidden});
     for (std::size_t i = 0; i <= layers_.size(); ++i) {
@@ -269,15 +271,25 @@ void Engine::prefill(std::span<const int> tokens, const std::function<void()>& a
 StopReason Engine::decode(std::size_t max_tokens, const SamplingParams& sampling,
                           std::span<const int> stop_tokens,
                           const std::function<bool(int)>& on_token) {
+    int next = 0;
+    if (settings_.sample_on_gpu && max_tokens > 0) {
+        require_scores();
+        start_choice(sampling, position_);
+        stream_.wait();
+        next = chosen_;
+    }
     for (std::size_t generated = 0; generated < max_tokens; ++generated) {
-        const int token = choose_token(scores(), sampling, random_number(sampling.seed, position_));
+        const int token =
+            settings_.sample_on_gpu
+                ? next
+                : choose_token(scores(), sampling, random_number(sampling.seed, position_));
         if (!sampling.ignore_stop_tokens && std::ranges::count(stop_tokens, token) > 0) {
             return StopReason::kStopToken;
         }
         if (position_ == memory_.plan().max_context) {
             return StopReason::kContextFull;
         }
-        add(token, true);
+        next = add(token, true, settings_.sample_on_gpu ? &sampling : nullptr);
         if (!on_token(token)) {
             return StopReason::kCallback;
         }
@@ -285,14 +297,33 @@ StopReason Engine::decode(std::size_t max_tokens, const SamplingParams& sampling
     return StopReason::kMaxTokens;
 }
 
-const std::vector<float>& Engine::scores() const {
+void Engine::start_choice(const SamplingParams& sampling, std::size_t position) {
+    choose_token_on_gpu(static_cast<const float*>(scores_on_gpu_.data), scores_on_gpu_.count(),
+                        sampling, random_number(sampling.seed, position), sampling_memory_.data,
+                        stream_.get());
+    check(cudaMemcpyAsync(&chosen_, sampling_memory_.data, sizeof(chosen_), cudaMemcpyDeviceToHost,
+                          stream_.get()),
+          "copy the chosen token");
+}
+
+void Engine::require_scores() const {
     if (!has_scores_) {
         throw std::logic_error("call prefill() first");
+    }
+}
+
+const std::vector<float>& Engine::scores() const {
+    require_scores();
+    if (!scores_are_here_) {
+        check(cudaMemcpy(scores_.data(), scores_on_gpu_.data, scores_on_gpu_.bytes(),
+                         cudaMemcpyDeviceToHost),
+              "copy the scores");
+        scores_are_here_ = true;
     }
     return scores_;
 }
 
-void Engine::add(int token, bool with_scores) {
+int Engine::add(int token, bool with_scores, const SamplingParams* sampling) {
     has_scores_ = false;
     look_up(token, x_[0]);
     if (settings_.use_graph) {
@@ -304,9 +335,13 @@ void Engine::add(int token, bool with_scores) {
     if (with_scores) {
         run("rms_norm", {x_.back(), final_norm_, mlp_.normed}, {settings_.norm_eps});
         multiply(output_layer_, mlp_.normed, scores_on_gpu_);
-        check(cudaMemcpyAsync(scores_.data(), scores_on_gpu_.data, scores_on_gpu_.bytes(),
-                              cudaMemcpyDeviceToHost, stream_.get()),
-              "copy the scores");
+        if (!settings_.sample_on_gpu) {
+            check(cudaMemcpyAsync(scores_.data(), scores_on_gpu_.data, scores_on_gpu_.bytes(),
+                                  cudaMemcpyDeviceToHost, stream_.get()),
+                  "copy the scores");
+        } else if (sampling != nullptr) {
+            start_choice(*sampling, position_ + 1);
+        }
     }
     if (settings_.use_graph && position_ + 1 < memory_.plan().max_context) {
         prepare_graph(position_ + 1);  // while the GPU is busy, so it costs no time
@@ -314,6 +349,8 @@ void Engine::add(int token, bool with_scores) {
     stream_.wait();
     ++position_;
     has_scores_ = with_scores;
+    scores_are_here_ = with_scores && !settings_.sample_on_gpu;
+    return chosen_;
 }
 
 void Engine::run_layers() {
@@ -520,7 +557,7 @@ EngineSnapshot Engine::snapshot() const {
                                        std::size_t used) { bytes += rows * used; });
     EngineSnapshot result{.position = position_, .state = std::vector<std::byte>(bytes)};
     if (has_scores_) {
-        result.scores = scores_;
+        result.scores = scores();
     }
     std::byte* cpu = result.state.data();
     for_each_state_part(position_, [&](const std::byte* gpu, std::size_t distance, std::size_t rows,
@@ -557,6 +594,10 @@ void Engine::restore(const EngineSnapshot& snapshot) {
     has_scores_ = !snapshot.scores.empty();
     if (has_scores_) {
         scores_ = snapshot.scores;
+        scores_are_here_ = true;
+        check(cudaMemcpy(scores_on_gpu_.data, scores_.data(), scores_on_gpu_.bytes(),
+                         cudaMemcpyHostToDevice),
+              "copy the scores");
     }
 }
 
