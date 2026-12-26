@@ -5,7 +5,7 @@
 
 FOLDER contains the ready-made Windows build b13713. Its library runs behind our engine interface,
 so the prompt, the clock and the energy measurement are the same for both. All settings of llama.cpp
-keep their default values, except that every layer runs on the GPU.
+keep their default values, except the size of the context. Every layer runs on the GPU.
 
 This file must not import PyTorch: a process with PyTorch and llama.cpp crashes, because each brings
 its own copy of the OpenMP library.
@@ -108,7 +108,7 @@ class LlamaCppEngine:
             raise ValueError("only greedy decoding without stop tokens is supported")
         for _ in range(max_tokens):
             # Not llama.cpp's greedy sampler: it first builds a list of all 248,320 candidates.
-            # That made the whole loop up to 18% slower than llama.cpp's own benchmark.
+            # That made the whole loop about 20% slower than llama.cpp's own benchmark.
             scores = np.ctypeslib.as_array(self._scores(self._context, -1), (self._vocab_size,))
             token = int(scores.argmax())
             self._add([token])
