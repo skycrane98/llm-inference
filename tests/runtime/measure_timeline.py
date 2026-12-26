@@ -75,7 +75,8 @@ def find_nsys() -> str:
 def profile(target: Path, variant: str) -> Path:
     nsys, database = find_nsys(), target.with_suffix(".sqlite")
     recording = target.with_suffix(".nsys-rep")
-    run = [nsys, "profile", "--trace=cuda", "--sample=none", "--cpuctxsw=none"]
+    run = [nsys, "profile", "--trace=cuda", "--cuda-graph-trace=node"]
+    run += ["--sample=none", "--cpuctxsw=none"]
     run += ["--force-overwrite=true", f"--output={target}", sys.executable, __file__, "--generate"]
     run += ["--variant", variant]
     export = [nsys, "export", "--type=sqlite", "--force-overwrite=true"]
@@ -119,7 +120,7 @@ def report(database: Path, variant: str) -> None:
     kernels = connection.execute(
         "SELECT k.start, k.end, s.value, r.end - r.start "
         "FROM CUPTI_ACTIVITY_KIND_KERNEL k JOIN StringIds s ON s.id = k.shortName "
-        "JOIN CUPTI_ACTIVITY_KIND_RUNTIME r ON r.correlationId = k.correlationId "
+        "LEFT JOIN CUPTI_ACTIVITY_KIND_RUNTIME r ON r.correlationId = k.correlationId "
         "ORDER BY k.start"
     ).fetchall()
     connection.close()
@@ -147,7 +148,8 @@ def report(database: Path, variant: str) -> None:
                 label = next(shapes)
             time[label] += end - start
             count[label] += 1
-            launches.append(launch)
+            if launch is not None:
+                launches.append(launch)
             if i > first:
                 inside.append(start - kernels[i - 1][1])
 
@@ -171,6 +173,8 @@ def report(database: Path, variant: str) -> None:
     line("gap between two tokens", sum(between) / GENERATED_TOKENS)
     line("total", total, sum(count.values()) // GENERATED_TOKENS)
     print(f"\nGap between two kernels: median {statistics.median(inside) / 1e3:.2f} us")
+    if KERNEL_VARIANTS[variant].use_graph:
+        return  # one call starts many kernels
     print(f"Starting a kernel on the CPU: median {statistics.median(launches) / 1e3:.2f} us")
 
 
