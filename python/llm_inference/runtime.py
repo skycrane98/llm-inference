@@ -14,7 +14,9 @@ import torch
 
 from llm_inference import _native
 from llm_inference.model.config import FULL_ATTENTION, ModelConfig, load_config
-from llm_inference.model.weights import EMBEDDING, Checkpoint, expected_shapes
+from llm_inference.model.weights import EMBEDDING, expected_shapes
+from llm_inference.quant.checkpoint import Int4Checkpoint
+from llm_inference.quant.int4 import Int4Matrix
 
 BF16 = _native.WeightFormat.BF16
 INT4 = _native.WeightFormat.INT4
@@ -51,14 +53,13 @@ def weight_specs(
     """List all weights in the order of the model.
 
     `matrix_format` applies to the matrices. Norms, convolutions and other small weights are always
-    BF16. So is the embedding table, which is only looked up and never multiplied. It stays in CPU
-    memory, unless it is also the output layer.
+    BF16. The embedding table is a matrix too, but it is only looked up and never multiplied. It
+    stays in CPU memory, unless it is also the output layer.
     """
     specs = []
     for name, shape in expected_shapes(config).items():
-        is_embedding = name == EMBEDDING
-        on_gpu = not is_embedding or config.tie_embeddings
-        weight_format = matrix_format if len(shape) == 2 and not is_embedding else BF16
+        on_gpu = name != EMBEDDING or config.tie_embeddings
+        weight_format = matrix_format if len(shape) == 2 else BF16
         specs.append(_native.WeightSpec(name, shape, weight_format, on_gpu))
     return specs
 
@@ -72,16 +73,20 @@ def from_bf16_bits(array) -> torch.Tensor:
     return torch.from_numpy(array).view(torch.bfloat16)
 
 
-def load_bf16(model_dir: Path, max_context: int) -> _native.ModelMemory:
-    """Make room for a model and copy all its weights to the GPU, in BF16."""
+def load_int4(model_dir: Path, max_context: int) -> _native.ModelMemory:
+    """Make room for a converted model and copy all its weights to the GPU."""
     config = load_config(model_dir)
-    checkpoint = Checkpoint(model_dir, config)
+    checkpoint = Int4Checkpoint(model_dir, config)
+    specs = weight_specs(config, INT4)
     # Before reading any weights, so that a model that does not fit fails at once.
-    memory = _native.ModelMemory(
-        model_shape(config), weight_specs(config, BF16), max_context, SCRATCH_BYTES
-    )
-    for name in checkpoint.names():
-        memory.upload(name, bf16_bits(checkpoint.tensor(name)))
+    memory = _native.ModelMemory(model_shape(config), specs, max_context, SCRATCH_BYTES)
+    for name in (spec.name for spec in specs):
+        weight = checkpoint.tensor(name)
+        if isinstance(weight, Int4Matrix):
+            memory.upload(name, weight.codes.numpy(), weight.scales.numpy())
+        else:
+            # The files store these in FP32. They come from a BF16 model, so nothing is lost.
+            memory.upload(name, bf16_bits(weight))
     if missing := memory.missing_weights():
         raise RuntimeError(f"weights were not loaded: {missing[:5]}")
     return memory
