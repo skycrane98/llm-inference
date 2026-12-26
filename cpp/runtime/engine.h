@@ -24,7 +24,7 @@ struct EngineSettings {
     std::unordered_map<std::string, std::string> kernel_variants;
     // Multiply all matrices of a layer that have the same input with one kernel.
     bool merge_matrices = false;
-    // Do everything between the matrices of a DeltaNet layer with two kernels instead of 13.
+    // Do everything between the matrices of a DeltaNet layer with two kernels instead of 12.
     bool fuse_deltanet = false;
     // The same for attention layers, with three kernels instead of 11.
     bool fuse_attention = false;

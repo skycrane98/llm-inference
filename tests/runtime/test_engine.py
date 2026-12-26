@@ -192,6 +192,14 @@ def test_a_restored_snapshot_continues_identically(engine):
         assert np.array_equal(engine.logits(), expected[1])
 
 
+def test_fused_kernels_need_merged_matrices(small_model, monkeypatch):
+    from llm_inference import cuda
+
+    monkeypatch.setitem(cuda.KERNEL_VARIANTS, "wrong", cuda.Variant({}, fuse_deltanet=True))
+    with pytest.raises(ValueError, match="merge_matrices"):
+        cuda.CudaEngine("wrong").load(small_model, max_context=20)
+
+
 def test_a_snapshot_fits_into_another_context_size(engine, small_model):
     """The cache is [heads, max context, size], so the rows are at other places then."""
     engine.prefill(PROMPT)
