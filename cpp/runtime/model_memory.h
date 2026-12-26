@@ -48,6 +48,7 @@ class ModelMemory {
     // never read.
     void reset_state();
 
+    const ModelShape& shape() const { return shape_; }
     std::byte* scratch() const { return scratch_.data(); }
     const MemoryPlan& plan() const { return plan_; }
 

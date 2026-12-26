@@ -33,7 +33,8 @@ add_library(engine STATIC ${engine_sources})
 target_include_directories(engine PUBLIC cpp)
 target_link_libraries(engine PUBLIC CUDA::cudart_static)
 
-nanobind_add_module(_native cpp/bindings/module.cpp cpp/bindings/runtime.cpp)
+nanobind_add_module(_native cpp/bindings/module.cpp cpp/bindings/runtime.cpp
+  cpp/bindings/engine.cpp)
 target_link_libraries(_native PRIVATE engine)
 
 # Put the module inside the Python package. The package is installed in editable mode, so
