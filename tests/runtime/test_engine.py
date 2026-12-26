@@ -352,6 +352,9 @@ def test_the_27b_calculates_the_saved_scores(models_dir):
     engine.load(models_dir / info.model, max_context=1000)
     ours = calculate(engine, saved.prompt, len(saved.generated))
     stats = engine.stats()
+    print(f"\n27B: {stats.decode_seconds / stats.generated_tokens * 1000:.1f} ms per token", end="")
+    check_scores(ours, saved, "27B")
+
     # Counted here from the shapes alone: weights, memory twice, and the cache for 128 + 1 to 256.
     config = load_config(models_dir / info.model)
     bytes_per_token = 48 * 2 * (48 * 128 * 128 * 4) + 16 * 2 * 4 * 256 * 2 * (128 + 257 / 2)
@@ -359,5 +362,6 @@ def test_the_27b_calculates_the_saved_scores(models_dir):
         if name != EMBEDDING:
             bytes_per_token += math.prod(shape) * (0.5625 if len(shape) == 2 else 2)
     assert engine.bytes_per_token(128, 256) == pytest.approx(bytes_per_token, rel=1e-4)
-    print(f"\n27B: {stats.decode_seconds / stats.generated_tokens * 1000:.1f} ms per token", end="")
-    check_scores(ours, saved, "27B")
+    # The cache is only 0.1% of that, so check it alone: 65,536 bytes for each token in it.
+    assert engine.bytes_per_token(129, 256) - engine.bytes_per_token(128, 256) == 65_536
+    assert engine.bytes_per_token(128, 258) - engine.bytes_per_token(128, 256) == 65_536

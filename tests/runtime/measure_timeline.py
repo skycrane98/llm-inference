@@ -17,12 +17,14 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
+from llm_inference.bench.machine import gpu_is_locked
 from llm_inference.reference.golden import MODEL
 
 PROMPT_TOKENS = 128
 GENERATED_TOKENS = 32
 MATRIX = "int4_matvec_kernel"
 HIDDEN_SIZE = 5120
+VALUE_HEADS = 48  # rows of the only matrices with less than one block of threads
 BYTES_PER_WEIGHT = 0.5 + 2 / 32  # a 4-bit code, and one FP16 scale for 32 weights
 
 
@@ -34,6 +36,10 @@ def main() -> None:
     if args.generate:
         generate()
         return
+    if "ENGINE_MODELS_DIR" not in os.environ:
+        sys.exit("Set ENGINE_MODELS_DIR to the folder with the downloaded models.")
+    if not gpu_is_locked():
+        sys.exit("Take the GPU first: uv run python tools/gpu_lock.py acquire --task 12")
     with tempfile.TemporaryDirectory() as temporary:
         folder = args.keep or Path(temporary)
         folder.mkdir(parents=True, exist_ok=True)
@@ -68,14 +74,16 @@ def profile(target: Path) -> Path:
     run += ["--force-overwrite=true", f"--output={target}", sys.executable, __file__, "--generate"]
     export = [nsys, "export", "--type=sqlite", "--force-overwrite=true"]
     for command in (run, [*export, f"--output={database}", str(recording)]):
-        subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        if result.returncode != 0:
+            sys.exit(f"{result.stdout}\n{result.stderr}\nNsight Systems failed, see above.")
     return database
 
 
 def matrix_shape(rows: int, kernel_before: tuple) -> str:
     """Rows x columns. The profile has only the number of threads: one per row, in blocks of 256."""
     if rows <= 256:
-        return f"(small) x {HIDDEN_SIZE}"
+        return f"{VALUE_HEADS} x {HIDDEN_SIZE}"
     # Matrices that return to the hidden size read the result of a gate, with a thread per number.
     # All others read the hidden state itself.
     columns = kernel_before[3] if rows == HIDDEN_SIZE else HIDDEN_SIZE
@@ -83,11 +91,11 @@ def matrix_shape(rows: int, kernel_before: tuple) -> str:
 
 
 def gb_per_s(label: str, nanoseconds: float) -> str:
-    """How fast the weights were read, for the matrices whose size is known."""
-    if "(small)" in label or " x " not in label:
+    """How fast the weights of a matrix were read. Empty for all other kernels."""
+    if " x " not in label:
         return ""
     rows, columns = (int(part) for part in label.split(maxsplit=1)[1].split(" x "))
-    return f"{rows * columns * BYTES_PER_WEIGHT / nanoseconds:.0f} GB/s"
+    return f"{rows * columns * BYTES_PER_WEIGHT / nanoseconds:.1f} GB/s"
 
 
 def report(database: Path) -> None:

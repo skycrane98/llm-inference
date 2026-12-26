@@ -4,7 +4,7 @@
 
 ## In short
 
-The kernels of the last three steps are now connected. The 27B reads a prompt and writes a reply with our own CUDA code, and PyTorch is not involved in any calculation. All layers, the complete state and the scores agree with the outputs saved in [step 07](07-start-speed.md), and so do all 32 generated tokens. The engine writes about 4.7 tokens per second in a trial and uses 8% of the memory bandwidth. The profile shows why: the GPU is almost always busy, but 80% of the time goes to matrix products that read their weights far too slowly.
+The kernels of the last three steps are now connected. The 27B reads a prompt and writes a reply with our own CUDA code, and PyTorch is not involved in any calculation. All layers, the complete state and the scores agree with the outputs saved in [step 07](07-start-speed.md), and so do all 32 generated tokens. The engine writes 4.7 tokens per second and uses 8% of the memory bandwidth. The profile shows why: the GPU is almost always busy, but 80% of the time goes to matrix products that read their weights far too slowly.
 
 ## The problem
 
@@ -98,9 +98,9 @@ We put 20 mistakes into the engine on purpose and ran the tests with the small m
 
 The first version of the tests found 19. It missed the last one: with a random number that is the same at every position, 4 + 4 tokens still equal 8. We added a test that checks each position.
 
-## Trial numbers
+## First numbers
 
-These are not official. The official speed is at the end of this guide.
+These are short, single measurements. The full measurement is under [Results](#results).
 
 | Measurement | Value |
 |---|---|
@@ -115,7 +115,7 @@ These are not official. The official speed is at the end of this guide.
 
 ## Where does the time go?
 
-NVIDIA's profiler Nsight Systems writes down when every kernel starts and ends. Our script [`measure_timeline.py`](../../tests/runtime/measure_timeline.py) adds that up for 32 generated tokens after a prompt of 128. This is one token:
+NVIDIA's profiler Nsight Systems writes down when every kernel starts and ends. Our script [`measure_timeline.py`](../../tests/runtime/measure_timeline.py) adds that up for 32 generated tokens after a prompt of 128. This is one token. A second recording gave 213.0 ms with the same shares:
 
 | | Kernels | Time | Share | Weights read at |
 |---|---|---|---|---|
@@ -125,7 +125,7 @@ NVIDIA's profiler Nsight Systems writes down when every kernel starts and ends. 
 | Matrix 5,120 × 6,144 (output of the mixer) | 64 | 21.0 ms | 9.9% | 54 GB/s |
 | Matrix 10,240 × 5,120 | 48 | 13.3 ms | 6.3% | 106 GB/s |
 | Matrix 6,144 × 5,120 | 48 | 13.2 ms | 6.2% | 65 GB/s |
-| Matrices with 48 rows | 96 | 10.0 ms | 4.7% | |
+| Matrix 48 × 5,120 | 96 | 10.0 ms | 4.7% | 1.3 GB/s |
 | Matrix 1,024 × 5,120 | 32 | 8.7 ms | 4.1% | 11 GB/s |
 | Matrix 12,288 × 5,120 | 16 | 4.5 ms | 2.1% | 126 GB/s |
 | Matrix 248,320 × 5,120 (output layer) | 1 | 3.5 ms | 1.7% | 203 GB/s |
@@ -136,7 +136,7 @@ NVIDIA's profiler Nsight Systems writes down when every kernel starts and ends. 
 
 - **The GPU hardly ever waits.** All gaps together are 4.9 ms, or 2.3%. Removing them would not make the engine noticeably faster today. That changes later: if a token took 20 ms, the same gaps would be a quarter of it.
 - **The matrix products take 80% of the time.** The memory can deliver 870 GB/s ([step 02](02-bench-harness.md)), but the best matrix reaches 203.
-- **The number of rows decides.** The kernel uses one thread per row, and each thread reads its row byte by byte. With 1,024 rows, only 1,024 threads work, and most of the GPU has nothing to do. The matrix with 12,288 rows is 12 times as large, but takes about the same time: 0.28 ms.
+- **The number of rows decides.** The kernel uses one thread per row, and each thread reads its row byte by byte. With 1,024 rows, only 1,024 threads work, and most of the GPU has nothing to do. The matrix with 12,288 rows is 12 times as large, but takes about the same time: 0.28 ms. The smallest matrix, with 48 rows, still takes 0.10 ms.
 - **`rms_norm` is slow for the same reason.** It uses a single thread for the 5,120 numbers of a layer. Its 16% are easy to win.
 
 ### How much of the memory bandwidth is used?
@@ -148,7 +148,7 @@ For every token, the GPU must at least read all weights once, read and write Del
 | Weights | 14.418 |
 | DeltaNet memory, read and written | 0.302 |
 | Keys and values, on average | 0.017 |
-| **Sum** | **14.736** |
+| **Sum**, before rounding | **14.736** |
 
 At 870 GB/s, that takes 16.9 ms. So with this approach, no engine on this GPU can write more than about 59 tokens per second. We are at 4.7, or 8% of it.
 
@@ -194,7 +194,7 @@ uv run pytest
 
 Expected: `491 passed`, in 4 to 5 minutes.
 
-### 5. Measure the official speed
+### 5. Measure the speed
 
 Connect the power supply, set the power mode to Turbo, and leave the laptop alone during the measurement.
 
@@ -210,7 +210,7 @@ Expected: after about 8 minutes, the speeds and `Result written: ...`. It genera
 uv run python tests/runtime/measure_timeline.py
 ```
 
-Expected: a table like the one above, after about a minute. With `--keep profile`, the recording stays in the folder `profile`, and you can open `engine.nsys-rep` in Nsight Systems. Do not commit that folder.
+Expected: a table like the one above, after about a minute. It lists every small kernel separately. With `--keep build/profile`, the recording stays in that folder, which git ignores, and you can open `engine.nsys-rep` in Nsight Systems.
 
 ```powershell
 uv run python tools/gpu_lock.py release --task 12
@@ -224,28 +224,26 @@ uv run python tools/gpu_lock.py release --task 12
 | `do not fit into the GPU memory` | Close other programs that use the GPU, or ask for fewer tokens |
 | Much less than 4 tokens per second | Another program uses the GPU, or the laptop runs on battery |
 
-## Record your results
+## Results
 
-| Measurement | Agent's trial | Official |
+| Measurement | Result |
+|---|---|
+| Engine tests | 27 passed |
+| 27B: error of the scores | 0.0000190 |
+| 27B: generated tokens | the same, 32 of 32 |
+| All tests | 491 passed, run in four groups |
+
+The speed, with 128 prompt tokens and 256 generated ones, is the median of five runs. The file is [`results/12-cuda-Qwen3.8-27B-INT4-int4-128-20261226-111416.json`](../../results/12-cuda-Qwen3.8-27B-INT4-int4-128-20261226-111416.json):
+
+| Measurement | Median | Lowest to highest |
 |---|---|---|
-| Engine tests | 27 passed | |
-| 27B: error of the scores | 0.0000190 | |
-| 27B: generated tokens | the same | |
-| All tests | 491 passed, run in four groups | |
-
-The first three come from part 2, the last one from part 4.
-
-The speed from part 5, with 128 prompt tokens and 256 generated ones. Commit the new file in `results/`:
-
-| Measurement | Agent's trial (16 and 32 tokens) | Official |
-|---|---|---|
-| Prompt tokens per second | 4.82 | |
-| Generated tokens per second | 4.72 | |
-| Time to the first token | 3.5 s | |
-| Joules per generated token | 42.0 | |
+| Prompt tokens per second | 4.805 | 4.802 to 4.805 |
+| **Generated tokens per second** | **4.704** | 4.701 to 4.705 |
+| Time to the first token | 26.85 s | 26.85 to 26.87 s |
+| Joules per generated token, with the prompt | 42.3 | 42.2 to 42.8 |
 | Use of the measured bandwidth | 8.0% | |
 
-The energy and the time to the first token depend on the length of the prompt, so the official values will be different.
+This is the starting point for all optimizations.
 
 ## What we learned
 
@@ -283,7 +281,7 @@ The energy and the time to the first token depend on the length of the prompt, s
 5. The matrix with 1,024 rows is 12 times smaller than the one with 12,288 rows. Why does it take the same time?
    <details><summary>Answer</summary>
 
-   Every row has its own thread, and all rows are equally long. So each thread has the same amount of work, and the GPU has room for all 12,288 at once. With 1,024 rows, most of it is idle.
+   Every row has its own thread, and all rows are equally long. So each thread has the same amount of work, and the GPU has room for all 12,288 at once. With 1,024 rows, most of it is idle. (Only the matrix with 48 rows is faster, 0.10 ms. It does not even fill one block of 256 threads, so its threads probably disturb each other less.)
    </details>
 
 6. The gaps are only 2.3% of the time. Why will they matter later?
