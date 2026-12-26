@@ -1,0 +1,346 @@
+"""Compares the complete CUDA engine with the PyTorch model, and tests its interface.
+
+To see the measured errors:
+
+    uv run pytest tests/runtime/test_engine.py -s
+"""
+
+import _thread
+import dataclasses
+import gc
+import json
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "reference"))
+
+from test_int4_model import SMALL, write_gguf
+
+from llm_inference.api import FakeEngine, SamplingParams, StopReason
+from llm_inference.model.config import FULL_ATTENTION, load_config
+from llm_inference.quant.checkpoint import open_checkpoint
+from llm_inference.quant.convert import convert
+from llm_inference.quant.int4 import Int4Matrix
+from llm_inference.reference import golden
+from llm_inference.reference.model import Model, choose_token, token_probabilities
+
+pytestmark = pytest.mark.gpu
+
+VOCABULARY = SMALL["text_config"]["vocab_size"]
+PROMPT = [i * 7 % VOCABULARY for i in range(12)]
+GREEDY = SamplingParams(ignore_stop_tokens=True)
+RANDOM = SamplingParams(temperature=1.5, top_k=40, top_p=0.95, seed=3, ignore_stop_tokens=True)
+
+
+def calculate(engine, prompt: list[int], count: int) -> golden.Outputs:
+    """The same results as `golden.calculate`, but from the CUDA engine."""
+    engine.reset()
+    outputs, scores = [], []
+    for token in prompt:
+        engine.prefill([token])
+        outputs.append(engine.layer_outputs())
+        scores.append(engine.logits())
+    tensors = {"prompt_scores": torch.from_numpy(np.stack(scores))}
+    layers = torch.from_numpy(np.stack(outputs, axis=1)).contiguous()  # [layers, tokens, size]
+    for index, kind in enumerate(load_config(engine._model_dir).layer_types):
+        tensors[f"layers.{index}.output"] = layers[index]
+        first, second = map(torch.from_numpy, engine.layer_state(index))
+        if kind == FULL_ATTENTION:
+            tensors[f"layers.{index}.keys"] = first[:, : len(prompt)]
+            tensors[f"layers.{index}.values"] = second[:, : len(prompt)]
+        else:
+            tensors[f"layers.{index}.memory"] = first
+            tensors[f"layers.{index}.conv_inputs"] = second
+    generated = generate(engine, count)
+    tensors["last_scores"] = torch.from_numpy(engine.logits())
+    return golden.Outputs(list(prompt), generated, [], tensors)
+
+
+def generate(engine, max_tokens: int, sampling: SamplingParams = GREEDY) -> list[int]:
+    tokens: list[int] = []
+    engine.decode(max_tokens, sampling, lambda token: tokens.append(token) or True)
+    return tokens
+
+
+def check_errors(ours: golden.Outputs, expected: golden.Outputs, what: str) -> None:
+    errors = golden.worst_errors(ours.tensors, expected.tensors)
+    for kind, error in errors.items():
+        print(f"\n{what}, {kind}: worst error {error:.7f}, limit {golden.LIMIT}", end="")
+    assert max(errors.values()) <= golden.LIMIT, errors
+    assert ours.generated == expected.generated
+
+
+# --- A small made-up model: 3 DeltaNet layers and 1 attention layer, random weights ---
+
+
+@pytest.fixture(scope="module")
+def small_model(tmp_path_factory) -> Path:
+    folder = tmp_path_factory.mktemp("small")
+    original = folder / "original"
+    original.mkdir()
+    (original / "config.json").write_text(json.dumps(SMALL), encoding="utf-8")
+    write_gguf(folder / "small.gguf")
+    converted = folder / "converted"
+    convert(folder / "small.gguf", original, converted)
+    words = {str(i): i for i in range(VOCABULARY)}
+    Tokenizer(WordLevel(words, unk_token="0")).save(str(converted / "tokenizer.json"))
+    (converted / "chat_template.jinja").write_text("", encoding="utf-8")
+    (converted / "generation_config.json").write_text('{"eos_token_id": 0}', encoding="utf-8")
+    return converted
+
+
+@pytest.fixture
+def engine(small_model):
+    from llm_inference.cuda import CudaEngine  # not at the top: CPU-only runs have no CUDA code
+
+    engine = CudaEngine()
+    engine.load(small_model, max_context=20)
+    return engine
+
+
+def test_small_model_equals_pytorch(engine, small_model):
+    checkpoint = open_checkpoint(small_model, load_config(small_model))
+    read = checkpoint.tensor
+
+    def as_uploaded(name, device="cpu"):
+        # The engine stores norms and other small weights in BF16. The 27B's fit exactly, but these
+        # are random FP32 numbers, so PyTorch must get the rounded ones too.
+        weight = read(name, device)
+        return weight if isinstance(weight, Int4Matrix) else weight.bfloat16().float()
+
+    checkpoint.tensor = as_uploaded
+    # 12 + 8 tokens fill the context completely.
+    expected = golden.calculate(Model(checkpoint, "cpu"), PROMPT, 8)
+    check_errors(calculate(engine, PROMPT, 8), expected, "small model")
+
+
+def test_a_prompt_at_once_equals_one_token_at_a_time(engine):
+    engine.prefill(PROMPT)
+    at_once = engine.logits()
+    engine.reset()
+    for token in PROMPT:
+        engine.prefill([token])
+    assert np.array_equal(engine.logits(), at_once)
+
+
+@pytest.mark.parametrize("sampling", [GREEDY, RANDOM], ids=["greedy", "random"])
+def test_two_short_decodes_equal_one_long_decode(engine, sampling):
+    engine.prefill(PROMPT)
+    long = generate(engine, 8, sampling)
+    engine.reset()
+    engine.prefill(PROMPT)
+    assert generate(engine, 4, sampling) + generate(engine, 4, sampling) == long
+    assert engine.snapshot().position == len(PROMPT) + 8
+
+
+def test_reset_forgets_everything(engine):
+    engine.prefill(PROMPT)
+    first = engine.logits()
+    engine.reset()
+    assert (engine.stats().prompt_tokens, engine.snapshot().position) == (0, 0)
+    engine.prefill([7, 7, 7])
+    engine.reset()
+    engine.prefill(PROMPT)
+    assert np.array_equal(engine.logits(), first)
+
+
+def test_a_restored_snapshot_continues_identically(engine):
+    engine.prefill(PROMPT)
+    snap = engine.snapshot()
+    at_snapshot = engine.logits()
+    expected = generate(engine, 6, RANDOM), engine.logits()
+    for _ in range(2):  # the first continuation must not change the snapshot
+        engine.reset()
+        engine.prefill([5] * 20)  # overwrites the whole KV cache
+        engine.restore(snap)
+        assert np.array_equal(engine.logits(), at_snapshot)
+        assert generate(engine, 6, RANDOM) == expected[0]
+        assert np.array_equal(engine.logits(), expected[1])
+
+
+def test_a_snapshot_fits_into_another_context_size(engine, small_model):
+    """The cache is [heads, max context, size], so the rows are at other places then."""
+    engine.prefill(PROMPT)
+    snap = engine.snapshot()
+    expected = generate(engine, 6), engine.logits()
+    engine.load(small_model, max_context=33)
+    engine.restore(snap)
+    assert (generate(engine, 6), engine.logits().tolist()) == (expected[0], expected[1].tolist())
+    engine.load(small_model, max_context=4)
+    with pytest.raises(ValueError, match="does not fit"):
+        engine.restore(snap)
+
+
+def test_an_empty_snapshot(engine):
+    snap = engine.snapshot()
+    engine.prefill(PROMPT)
+    expected = engine.logits()
+    engine.restore(snap)
+    with pytest.raises(RuntimeError, match="prefill"):
+        engine.logits()
+    engine.prefill(PROMPT)
+    assert np.array_equal(engine.logits(), expected)
+
+
+def test_stop_token_ends_the_reply_and_is_not_added(engine, monkeypatch):
+    engine.prefill(PROMPT)
+    snap = engine.snapshot()
+    tokens = generate(engine, 6, RANDOM)
+    end = next(i for i in range(1, 6) if tokens[i] not in tokens[:i])
+    monkeypatch.setattr(engine, "_stop_tokens", frozenset([tokens[end]]))
+    engine.restore(snap)
+    seen: list[int] = []
+    sampling = dataclasses.replace(RANDOM, ignore_stop_tokens=False)
+    reason = engine.decode(6, sampling, lambda token: seen.append(token) or True)
+    assert (reason, seen) == (StopReason.STOP_TOKEN, tokens[:end])
+    assert engine.snapshot().position == len(PROMPT) + end
+
+
+def test_other_reasons_to_stop(engine):
+    engine.prefill(PROMPT)
+    assert engine.decode(2, GREEDY, lambda token: True) is StopReason.MAX_TOKENS
+    assert engine.decode(5, GREEDY, lambda token: False) is StopReason.CALLBACK
+    assert engine.snapshot().position == len(PROMPT) + 3  # the reported token was added
+    assert engine.decode(99, GREEDY, lambda token: True) is StopReason.CONTEXT_FULL
+    assert engine.snapshot().position == 20
+    stats = engine.stats()
+    assert (stats.prompt_tokens, stats.generated_tokens) == (len(PROMPT), 8)
+    assert min(stats.prefill_seconds, stats.decode_seconds) > 0
+
+
+def test_an_error_in_the_callback_reaches_the_caller(engine):
+    def fail(token: int) -> bool:
+        raise KeyError("from the callback")
+
+    engine.prefill(PROMPT)
+    with pytest.raises(KeyError, match="from the callback"):
+        engine.decode(5, GREEDY, fail)
+    # The token was added before the callback got it, and the engine can continue.
+    assert engine.stats().generated_tokens == 1
+    assert len(generate(engine, 2)) == 2
+
+
+def test_ctrl_c_interrupts_a_long_prompt(engine, small_model):
+    engine.load(small_model, max_context=100_000)
+    timer = threading.Timer(0.3, _thread.interrupt_main)  # the same as pressing Ctrl+C
+    timer.start()
+    with pytest.raises(KeyboardInterrupt):
+        engine.prefill([1] * 100_000)
+    done = engine.snapshot().position
+    assert 0 < done < 100_000
+    assert engine.stats().prompt_tokens == done
+    with pytest.raises(RuntimeError, match="prefill"):  # there are no scores for this position
+        engine.logits()
+
+
+@pytest.mark.parametrize("bad", [[], [1] * 21, [VOCABULARY], [-1]])
+def test_a_bad_prompt_changes_nothing(engine, bad):
+    engine.prefill([1, 2])
+    before = engine.logits()
+    with pytest.raises(ValueError):
+        engine.prefill(bad)
+    assert engine.snapshot().position == 2
+    assert np.array_equal(engine.logits(), before)
+
+
+def test_wrong_use_is_an_error(engine, small_model):
+    from llm_inference.cuda import CudaEngine
+
+    with pytest.raises(RuntimeError, match="prefill"):
+        generate(engine, 0)
+    with pytest.raises(RuntimeError, match="load"):
+        CudaEngine().prefill([1])
+    with pytest.raises(ValueError, match="max_context"):
+        engine.load(small_model, max_context=0)
+    fake = FakeEngine()
+    fake.load(small_model, max_context=4)
+    with pytest.raises(TypeError, match="different backend"):
+        engine.restore(fake.snapshot())
+    unknown = CudaEngine(kernel_variant="magic")
+    with pytest.raises(ValueError, match="no kernel rms_norm/magic"):
+        unknown.load(small_model, max_context=4)
+        unknown.prefill([1])
+
+
+# --- Choosing a token ---
+
+
+@pytest.mark.parametrize(
+    "sampling",
+    [
+        SamplingParams(),
+        SamplingParams(temperature=1),
+        SamplingParams(temperature=0.3),
+        SamplingParams(temperature=1.5, top_k=5),
+        SamplingParams(temperature=1, top_k=1),
+        SamplingParams(temperature=1, top_p=0.5),
+        SamplingParams(temperature=0.8, top_k=20, top_p=0.9),
+    ],
+    ids=str,
+)
+def test_sampling_equals_the_reference(sampling):
+    from llm_inference import _native
+
+    params = _native.SamplingParams(sampling.temperature, sampling.top_k, sampling.top_p, 0, False)
+    scores = torch.randn(1000, generator=torch.Generator().manual_seed(0)) * 3
+    scores[[10, 20]] = scores.max() + 1  # two equal ones, to show how ties are handled
+    for random in np.linspace(0, 1, 500, endpoint=False):
+        ours = _native.choose_token(scores.numpy(), params, random)
+        if sampling.temperature == 0:
+            assert ours == choose_token(scores, sampling, 0)
+            continue
+        ends = token_probabilities(scores, sampling).double().cumsum(dim=-1)
+        expected = int(torch.searchsorted(ends, random * ends[-1].item(), right=True))
+        assert ours == expected, random
+
+
+def test_every_position_gets_its_own_random_number(engine):
+    from llm_inference import _native
+
+    params = _native.SamplingParams(RANDOM.temperature, RANDOM.top_k, RANDOM.top_p, 0, True)
+    engine.prefill(PROMPT)
+    for position in range(len(PROMPT), 20):
+        random = _native.random_number(RANDOM.seed, position)
+        expected = _native.choose_token(engine.logits(), params, random)
+        assert generate(engine, 1, RANDOM) == [expected]
+
+
+def test_random_numbers_are_spread_evenly():
+    from llm_inference import _native
+
+    for seeds, positions in (([7], range(20_000)), (range(20_000), [7])):
+        numbers = np.array([_native.random_number(s, p) for s in seeds for p in positions])
+        assert numbers.min() >= 0 and numbers.max() < 1
+        # 2,000 per tenth are expected. By chance, 200 more or less is as good as impossible.
+        assert np.abs(np.histogram(numbers, 10, (0, 1))[0] - 2000).max() < 200
+        # Neighbours must not be similar. The correlation of 20,000 real random pairs is below 0.03.
+        assert abs(np.corrcoef(numbers[:-1], numbers[1:])[0, 1]) < 0.03
+
+
+# --- The real 27B ---
+
+
+@pytest.mark.model
+def test_the_27b_calculates_the_saved_outputs(models_dir):
+    from llm_inference.cuda import CudaEngine
+
+    target, summary = golden.outputs_path(models_dir), golden.summary_path()
+    if not target.exists():
+        pytest.skip(f"{target} not found, see docs/steps/07-start-speed.md")
+    saved, info = golden.load(target, summary)
+    gc.collect()
+    torch.cuda.empty_cache()  # PyTorch keeps memory from earlier tests reserved
+    engine = CudaEngine()
+    # More room than needed, as in real use: the rows of the cache are then not neighbours.
+    engine.load(models_dir / info.model, max_context=1000)
+    ours = calculate(engine, saved.prompt, len(saved.generated))
+    stats = engine.stats()
+    print(f"\n27B: {stats.decode_seconds / stats.generated_tokens * 1000:.1f} ms per token", end="")
+    check_errors(ours, saved, "27B")
