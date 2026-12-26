@@ -120,7 +120,7 @@ The benchmark improved more than the profile, by 3.4 instead of 2.5 ms per token
 
 ## Part 2: the small kernels of attention
 
-**PR:** PRLINK · This part was done after [step 16](16-opt-deltanet.md), which did the same for DeltaNet.
+**PR:** [#24](https://github.com/skycrane98/llm-inference/pull/24) · This part was done after [step 16](16-opt-deltanet.md), which did the same for DeltaNet.
 
 ### The problem
 
