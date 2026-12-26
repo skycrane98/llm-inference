@@ -123,7 +123,7 @@ std::vector<Tensor> ModelMemory::state(std::size_t layer) const {
         const std::size_t half = kv_half_bytes(shape_, plan_.max_context);
         std::byte* keys = kv_cache_.data() + 2 * index * half;
         const std::vector<std::size_t> size = {shape_.kv_heads, plan_.max_context, shape_.head_dim};
-        return {{keys, DType::kBF16, size}, {keys + half, DType::kBF16, size}};
+        return {{keys, DType::kF16, size}, {keys + half, DType::kF16, size}};
     }
     return {{recurrent_state_.data() + index * recurrent_layer_bytes(shape_),
              DType::kF32,
