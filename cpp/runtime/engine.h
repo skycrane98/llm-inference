@@ -33,6 +33,8 @@ struct EngineSettings {
     bool fuse_attention = false;
     // Record the kernels of all layers once, and start them with a single call for every token.
     bool use_graph = false;
+    // Choose the next token on the GPU. The scores then stay there until somebody asks for them.
+    bool sample_on_gpu = false;
 };
 
 enum class StopReason { kMaxTokens, kStopToken, kCallback, kContextFull };
@@ -60,7 +62,8 @@ class Engine {
     // are no tokens, if they do not fit, or if one is not in the vocabulary.
     void prefill(std::span<const int> tokens, const std::function<void()>& after_token);
 
-    // Generates up to `max_tokens`. Every token is in the state before `on_token` gets it.
+    // Generates up to `max_tokens`. Every token is in the state before `on_token` gets it. The next
+    // one may be chosen already then, so `on_token` must not change the state.
     StopReason decode(std::size_t max_tokens, const SamplingParams& sampling,
                       std::span<const int> stop_tokens, const std::function<bool(int)>& on_token);
 
@@ -107,8 +110,12 @@ class Engine {
     // A new array in scratch memory, for results that live only while one token is calculated.
     Tensor scratch(std::vector<std::size_t> shape);
 
-    // Adds one token to the state. The scores are only calculated if they are needed.
-    void add(int token, bool with_scores);
+    // Adds one token to the state. The scores are only calculated if they are needed. `sampling`
+    // also chooses the token after it, on the GPU, and returns it.
+    int add(int token, bool with_scores, const SamplingParams* sampling = nullptr);
+    // Starts choosing the token for this position, and copying it to chosen_.
+    void start_choice(const SamplingParams& sampling, std::size_t position);
+    void require_scores() const;
     void look_up(int token, const Tensor& out);
     // All kernels from the embedding to the output of the last layer.
     void run_layers();
@@ -168,7 +175,10 @@ class Engine {
 
     std::size_t position_ = 0;  // tokens in the state
     std::vector<float> embedded_;
-    std::vector<float> scores_;
+    Tensor sampling_memory_;
+    int chosen_ = 0;  // where the GPU writes the token to
+    mutable std::vector<float> scores_;
+    mutable bool scores_are_here_ = false;  // or only on the GPU
     bool has_scores_ = false;
 };
 
