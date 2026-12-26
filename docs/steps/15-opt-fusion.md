@@ -1,10 +1,12 @@
 # Step 15: Fewer and larger kernels
 
-**Task:** 15 · **PR:** [#22](https://github.com/skycrane98/llm-inference/pull/22) · **Previous step:** [03, How fast is llama.cpp?](03-llamacpp-baseline.md)
+**Task:** 15 · **PR:** [#22](https://github.com/skycrane98/llm-inference/pull/22) and [#24](https://github.com/skycrane98/llm-inference/pull/24) · **Previous step:** [03, How fast is llama.cpp?](03-llamacpp-baseline.md)
 
 ## In short
 
 Matrices that are multiplied with the same input now share one kernel. A token needs 1,330 kernels instead of 1,570, and the engine writes 30.9 tokens per second instead of 28.0. That is 61% of llama.cpp's speed.
+
+[Part 2](#part-2-the-small-kernels-of-attention) was done after step 16. It replaces the 11 small kernels of an attention layer with three. The engine then writes 39.3 tokens per second, or 78% of llama.cpp's speed. After a long prompt, the gain is much larger.
 
 ## The problem
 
@@ -118,6 +120,76 @@ The benchmark improved more than the profile, by 3.4 instead of 2.5 ms per token
 - **The order of the kernels can change the GPU's clock.** In a first version of this step, the older version `rms-norm` also started its matrix products in a new order, several directly after each other. It did the same work, but reached only 20 tokens per second, at 1,134 MHz. With the old order, it is as fast as in step 14: [28.02 tokens per second](../../results/15-cuda-Qwen3.8-27B-INT4-int4-128-20261226-123622.json). We do not know why the order has this effect. We did not keep the result files of the slow version.
 - **It is not the waiting CPU.** Our CPU thread checks all the time whether the GPU is finished. We suspected that this takes power away from the GPU, and tested a version in which it sleeps. In three short runs each, both reached 28 to 29 tokens per second at the same clock. We did not keep these files either.
 
+## Part 2: the small kernels of attention
+
+**PR:** [#24](https://github.com/skycrane98/llm-inference/pull/24) · This part was done after [step 16](16-opt-deltanet.md), which did the same for DeltaNet.
+
+### The problem
+
+Between its matrices, an attention layer used 11 small kernels. After a short prompt, they take only about 4% of the time. But three of them visit all tokens so far, and get slower with every token. The worst is `softmax`: it has one thread for each of the 24 heads, and this thread goes over all tokens three times. Alone, with 4,096 tokens, it takes 1.5 ms, and there are 16 such layers.
+
+### The idea
+
+Three kernels do the work of the 11, in [`fused.cu`](../../cpp/kernels/attention/fused.cu):
+
+| Kernel | Work |
+|---|---|
+| `attention_prepare` | Norm and rotation of queries and keys, and writing the new key and value into the cache |
+| `attention_chunks` | Scores, softmax and the sum of the values |
+| `attention_finish` | Puts the partial results together, and applies the gate |
+
+The difficult one is `attention_chunks`. Softmax turns the scores into shares that add up to 1. For that, it needs the largest score of all tokens before it can calculate the first share. That seems to need a pass of its own.
+
+We use the idea of [FlashAttention](https://arxiv.org/abs/2205.14135) instead. While reading the tokens, we use the largest score *so far*. When a larger one comes, everything that we added up until then was too large by the same factor. So we multiply it with `exp(old largest - new largest)` and continue. At the end, the result is the same, and every key and value was read only once.
+
+The same rule also puts partial results together. So the tokens can be split into chunks, and many blocks work at the same time. All 6 query heads that share a key head are in the same block. Before, each of them read the keys again.
+
+A chunk has 16 tokens, and there are at most 80 chunks. In short trials with our usual prompt, all `attention_chunks` of a token took 0.35 ms with chunks of 64 tokens, 0.29 ms with 32, 0.23 ms with 16 and 0.21 ms with 8. With 8, `attention_finish` became slower by the same 0.02 ms. We kept no files of these trials. The limit of 80 was not tuned. It gives each core cluster about 4 blocks.
+
+### Results
+
+Alone, on random numbers with the sizes of the 27B:
+
+| Tokens so far | `attention_scores`, `softmax` and `attention_mix` | `attention_chunks` and `attention_finish` |
+|---|---|---|
+| 128 | 152 µs | 60 µs |
+| 4,096 | 1,948 µs | 154 µs |
+| 32,768 | 16,355 µs | 616 µs |
+
+A kernel that runs alone takes longer than in the middle of a token, where the GPU is already busy. So these times are only good for comparing the two versions.
+
+The whole engine, with 128 prompt tokens and 256 generated ones, median of five runs. The file is [`results/15-cuda-Qwen3.8-27B-INT4-int4-128-20261226-125917.json`](../../results/15-cuda-Qwen3.8-27B-INT4-int4-128-20261226-125917.json):
+
+| Measurement | Step 16 | Fused attention | llama.cpp |
+|---|---|---|---|
+| **Generated tokens per second** | 37.71 | **39.32** (39.28 to 39.50) | 50.51 |
+| Kernels per token | 850 | 722 | |
+| Total in the profile | 26.8 ms | 25.8 ms | |
+| Use of the measured bandwidth | 64% | 67% | 86% |
+| Average GPU clock | 2,274 MHz | 2,202 MHz | 1,922 MHz |
+
+**Trial with 4,096 prompt tokens:** 35.0 instead of 20.4 tokens per second. Both versions continued from the same saved state, and generated the same 64 tokens. This is the median of three runs, after one to warm up. We did not keep a file. The full measurement with long prompts comes when our engine can read them faster. Now, 32,768 tokens would take at least 13 minutes.
+
+The error of the final scores is 0.0000206, and all 32 generated tokens are the same as the saved ones.
+
+### Run it yourself
+
+Use the commands from above with `--variant fused-attention`. For the kernels alone:
+
+```powershell
+uv run pytest tests/kernels/test_attention.py -k long_context -s
+```
+
+Expected: `6 passed`, and the times for 128, 4,096 and 32,768 tokens.
+
+### What we did not merge
+
+`residual_add` and the `rms_norm` after it could become one kernel. That would save 128 launches. We calculated a gain of about 0.5 ms per token, most of it gaps, but did not measure it. We leave it for now, because there is another way to make all gaps shorter at once: CUDA Graphs.
+
+### What we learned
+
+**Test with the sizes that will be used.** With our usual prompt of 128 tokens, `softmax` was harmless. With 4,096 tokens, the engine lost about 40% of its speed to these small kernels.
+
 ## Check your understanding
 
 1. Why can one kernel multiply several matrices, without knowing where one ends?
@@ -142,4 +214,10 @@ The benchmark improved more than the profile, by 3.4 instead of 2.5 ms per token
    <details><summary>Answer</summary>
 
    Every kernel has a start, in which not all threads work yet, and an end, in which the GPU waits for the last ones. With fewer kernels, this happens less often. There are also fewer gaps.
+   </details>
+
+5. Why does a warp without any token not disturb the result of `attention_chunks`?
+   <details><summary>Answer</summary>
+
+   Its largest score is minus infinity, and its sums are 0. When the warps are put together, its sums are multiplied with exp(-infinity), which is 0.
    </details>

@@ -33,6 +33,7 @@ class Variant:
     kernels: dict[str, str]  # kernel name -> variant, for all kernels that are not "simple"
     merge_matrices: bool = False  # one kernel for all matrices with the same input
     fuse_deltanet: bool = False  # two kernels for everything between DeltaNet's matrices
+    fuse_attention: bool = False  # three kernels for everything between attention's matrices
 
 
 _FAST_KERNELS = {"int4_matvec": "wide", "rms_norm": "parallel"}
@@ -45,8 +46,11 @@ KERNEL_VARIANTS = {
     "rms-norm": Variant(_FAST_KERNELS),
     "merged-matrices": Variant(_FAST_KERNELS, merge_matrices=True),
     "fused-deltanet": Variant(_FAST_KERNELS, merge_matrices=True, fuse_deltanet=True),
+    "fused-attention": Variant(
+        _FAST_KERNELS, merge_matrices=True, fuse_deltanet=True, fuse_attention=True
+    ),
 }
-NEWEST_VARIANT = "fused-deltanet"
+NEWEST_VARIANT = "fused-attention"
 
 
 def rope_frequencies(config: ModelConfig) -> list[float]:
@@ -90,6 +94,7 @@ class CudaEngine:
             variant.kernels,
             variant.merge_matrices,
             variant.fuse_deltanet,
+            variant.fuse_attention,
         )
         self._stats = EngineStats()
 

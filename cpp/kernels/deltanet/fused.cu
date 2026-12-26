@@ -32,23 +32,6 @@ __global__ void conv_silu_kernel(const float* x, const std::uint16_t* weight, fl
     out[channel] = silu(sum);
 }
 
-// Adds up one number of each thread of the block. Every thread gets the result.
-// `sums` is shared memory with one number per warp.
-__device__ float block_sum(float value, float* sums) {
-    const unsigned warp = threadIdx.x / kWarp;
-    value = warp_sum(value);
-    if (threadIdx.x % kWarp == 0) {
-        sums[warp] = value;
-    }
-    __syncthreads();
-    float total = 0;
-    for (unsigned w = 0; w < blockDim.x / kWarp; ++w) {
-        total += sums[w];
-    }
-    __syncthreads();  // only now may the next call overwrite `sums`
-    return total;
-}
-
 // Copies a query or key to shared memory with the length `scale`.
 __device__ void load_unit(const float* from, float* to, std::size_t size, float eps, float scale,
                           float* sums) {

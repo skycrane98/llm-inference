@@ -248,6 +248,163 @@ def test_long_context(tokens):
         assert error <= LIMIT, kernel
 
 
+# --- The three fused kernels ---
+
+PREPARE = {
+    "projected": (4 * 64,),
+    "keys": (2, 32),
+    "values": (2, 32),
+    "q_norm": (32,),
+    "k_norm": (32,),
+    "frequencies": (8,),
+    "key_cache": (2, 10, 32),
+    "value_cache": (2, 10, 32),
+    "queries": (4, 32),
+}
+CHUNKS = {
+    "queries": (4, 32),
+    "key_cache": (2, 10, 32),
+    "value_cache": (2, 10, 32),
+    "out": (3, 4, 34),
+}
+FINISH = {"chunks": (3, 4, 34), "projected": (4 * 64,), "out": (4, 32)}
+CACHES_OF_48 = {"key_cache": (2, 10, 48), "value_cache": (2, 10, 48)}
+
+
+@pytest.mark.parametrize(
+    ("kernel", "wrong", "first_number", "message"),
+    [
+        ("attention_prepare", CACHES_OF_48, 0, "multiple of 32"),
+        ("attention_prepare", {"value_cache": (2, 9, 32)}, 0, "both caches"),
+        ("attention_prepare", {"queries": (4, 31)}, 0, "queries must"),
+        ("attention_prepare", {"projected": (4 * 32,)}, 0, "a query and a gate"),
+        ("attention_prepare", {"keys": (4, 32)}, 0, "keys and values"),
+        ("attention_prepare", {"values": (2, 64)}, 0, "keys and values"),
+        ("attention_prepare", {"k_norm": (31,)}, 0, "norm"),
+        ("attention_prepare", {"frequencies": (17,)}, 0, "frequencies"),
+        ("attention_prepare", {}, 10, "outside of the context"),
+        ("attention_prepare", {}, -1, "outside of the context"),
+        ("attention_chunks", CACHES_OF_48, 5, "multiple of 32"),
+        ("attention_chunks", {"value_cache": (1, 10, 32)}, 5, "both caches"),
+        ("attention_chunks", {"queries": (3, 32)}, 5, "1 to 8 query heads"),
+        ("attention_chunks", {"queries": (18, 32), "out": (3, 18, 34)}, 5, "1 to 8 query heads"),
+        ("attention_chunks", {}, 11, "size of the cache"),
+        ("attention_chunks", {}, 0, "size of the cache"),
+        ("attention_chunks", {}, 2, "at least one token"),
+        ("attention_chunks", {"out": (3, 4, 32)}, 5, "out must"),
+        ("attention_finish", {"chunks": (3, 4, 320), "out": (4, 318)}, None, "multiple of 32"),
+        ("attention_finish", {"chunks": (3, 2, 34)}, None, "chunks must"),
+        ("attention_finish", {"projected": (4 * 32,)}, None, "a query and a gate"),
+    ],
+)
+def test_fused_kernels_reject_arrays_that_do_not_fit(kernel, wrong, first_number, message):
+    sizes = {"attention_prepare": PREPARE, "attention_chunks": CHUNKS, "attention_finish": FINISH}
+    types = {"key_cache": torch.float16, "value_cache": torch.float16}
+    types |= {"q_norm": torch.bfloat16, "k_norm": torch.bfloat16}
+    tensors = {
+        name: torch.zeros(size, dtype=types.get(name, torch.float32))
+        for name, size in (sizes[kernel] | wrong).items()
+    }
+    numbers = {
+        "attention_prepare": {"position": first_number, "eps": 1e-6},
+        "attention_chunks": {"tokens": first_number},
+    }.get(kernel)
+    with pytest.raises(ValueError, match=message):
+        run_kernel(kernel, "simple", tensors, numbers)
+
+
+# [query heads, key/value heads, head size]
+FUSED_HEADS = [(24, 4, 256), (1, 1, 32), (6, 3, 64), (8, 1, 96), (2, 2, 256)]
+
+
+@pytest.mark.parametrize("position", [0, 5, 6])
+@pytest.mark.parametrize(("heads", "kv_heads", "size"), FUSED_HEADS)
+def test_attention_prepare(heads, kv_heads, size, position):
+    frequencies = random(size // 4, seed=9).abs()
+
+    def reference(
+        projected, keys, values, q_norm, k_norm, frequencies, key_cache, value_cache, position, eps
+    ):
+        def norm_and_rotate(x, weight):
+            x = x * torch.rsqrt(x.square().mean(dim=-1, keepdim=True) + eps) * (1 + weight.float())
+            angles = torch.cat((frequencies, frequencies)) * position
+            return apply_rope(x[:, None], angles.cos()[None], angles.sin()[None])[:, 0]
+
+        key_cache[:, int(position)] = norm_and_rotate(keys, k_norm).half()
+        value_cache[:, int(position)] = values.half()
+        queries = projected.view(heads, 2 * size)[:, :size]
+        return {
+            "queries": norm_and_rotate(queries, q_norm),
+            "key_cache": key_cache,
+            "value_cache": value_cache,
+        }
+
+    check_kernel(
+        "attention_prepare",
+        "simple",
+        inputs={
+            "projected": random(heads * 2 * size),
+            "keys": random(kv_heads, size, seed=1),
+            "values": random(kv_heads, size, seed=2),
+            "q_norm": random(size, seed=3).bfloat16(),
+            "k_norm": random(size, seed=4).bfloat16(),
+            "frequencies": frequencies,
+            "key_cache": random(kv_heads, 7, size, seed=5).half(),
+            "value_cache": random(kv_heads, 7, size, seed=6).half(),
+        },
+        outputs={"queries": torch.empty(heads, size)},
+        numbers={"position": position, "eps": 1e-6},
+        reference=reference,
+        # The caches are FP16. A last digit that is rounded the other way is an error of 0.001.
+        limits={"queries": LIMIT, "key_cache": 0.001, "value_cache": 0},
+    )
+
+
+def fused_attention(queries, keys, values, projected, tokens, chunks):
+    """attention_chunks, then attention_finish. Returns the result and the time of both."""
+    heads, size = queries.shape
+    inputs = {"queries": queries, "key_cache": keys, "value_cache": values}
+    empty = {"out": torch.full((chunks, heads, size + 2), torch.nan)}
+    parts, first = run_kernel("attention_chunks", "simple", inputs | empty, {"tokens": tokens})
+    inputs = {"chunks": parts["out"], "projected": projected}
+    empty = {"out": torch.full((heads, size), torch.nan)}
+    result, second = run_kernel("attention_finish", "simple", inputs | empty)
+    return result["out"], first + second
+
+
+# Large scores: then a few tokens get almost everything, and the largest score changes often.
+@pytest.mark.parametrize("size_of_scores", [1, 30])
+@pytest.mark.parametrize(
+    ("tokens", "chunks"), [(1, 1), (7, 1), (9, 2), (64, 1), (300, 5), (300, 300), (1000, 7)]
+)
+@pytest.mark.parametrize(("heads", "kv_heads", "size"), FUSED_HEADS)
+def test_attention_chunks_and_finish(heads, kv_heads, size, tokens, chunks, size_of_scores):
+    queries = random(heads, size) * size_of_scores
+    keys = partly_filled(kv_heads, tokens, size, seed=1)
+    values = partly_filled(kv_heads, tokens, size, seed=2)
+    projected = random(heads * 2 * size, seed=3)
+    gate = projected.view(heads, 2, size)[:, 1]
+    attention = scores_reference(queries, keys, tokens).softmax(dim=-1)
+    expected = mix_reference(attention, values) * gate.sigmoid()
+    result, _ = fused_attention(queries, keys, values, projected, tokens, chunks)
+    assert relative_error(result, expected) <= LIMIT
+
+
+@pytest.mark.parametrize("tokens", [128, 4096, 32_768])
+def test_fused_attention_with_long_context(tokens):
+    heads, size = CONFIG.num_heads, CONFIG.head_dim
+    cache = random(CONFIG.num_kv_heads, tokens, size).half()
+    queries, projected = random(heads, size, seed=1), random(heads * 2 * size, seed=3)
+    attention = scores_reference(queries, cache, tokens).softmax(dim=-1)
+    expected = mix_reference(attention, cache) * projected.view(heads, 2, size)[:, 1].sigmoid()
+    chunks = min((tokens + 15) // 16, 80)  # as in engine.cpp
+    runs = [fused_attention(queries, cache, cache, projected, tokens, chunks) for _ in range(5)]
+    error = relative_error(runs[-1][0], expected)
+    time = torch.tensor([seconds for _, seconds in runs]).median() * 1e6
+    print(f"\n{tokens} tokens: {time:.1f} us, error {error:.7f}, limit {LIMIT}")
+    assert error <= LIMIT
+
+
 # --- The real 27B ---
 
 
