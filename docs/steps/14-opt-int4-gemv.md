@@ -130,22 +130,22 @@ uv run python tools/gpu_lock.py acquire --task 14
 uv run pytest tests/kernels/test_linear.py tests/runtime/test_engine.py -s
 ```
 
-Expected: `170 passed` in less than a minute, and the errors of the scores.
+Expected: `170 passed` (more after later steps) in less than a minute, and the errors of the scores.
 
 ### 2. See where the time goes
 
 ```powershell
-uv run python tests/runtime/measure_timeline.py
+uv run python tests/runtime/measure_timeline.py --variant rms-norm
 ```
 
-Expected: the times of all kernels after about half a minute. Add `--variant int4-wide`, `int4-split` or `simple` for the older versions.
+Expected: the times of all kernels after about half a minute. `rms-norm` is the version of this step. The older ones are `int4-wide`, `int4-split` and `simple`.
 
 ### 3. Measure the speed
 
 Connect the power supply and set the power mode to Turbo.
 
 ```powershell
-uv run python -m llm_inference.bench engine --task 14 --power-mode "Turbo" --backend cuda --model Qwen3.8-27B-INT4
+uv run python -m llm_inference.bench engine --task 14 --power-mode "Turbo" --backend cuda --variant rms-norm --model Qwen3.8-27B-INT4
 ```
 
 Expected: after about 2 minutes, the speeds and `Result written: ...`.
