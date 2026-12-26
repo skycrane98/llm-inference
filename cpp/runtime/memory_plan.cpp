@@ -48,7 +48,7 @@ std::size_t ModelShape::layer_count(LayerType type) const {
 }
 
 std::size_t kv_half_bytes(const ModelShape& shape, std::size_t max_context) {
-    return align_up(shape.kv_heads * max_context * shape.head_dim * 2);  // BF16
+    return align_up(shape.kv_heads * max_context * shape.head_dim * 2);  // FP16
 }
 
 std::size_t recurrent_layer_bytes(const ModelShape& shape) {

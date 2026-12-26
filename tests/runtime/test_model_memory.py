@@ -131,7 +131,7 @@ def test_state_of_each_layer_is_separate_and_can_be_cleared(runtime, native):
     written = []
     for layer, kind in enumerate(config.layer_types):
         if kind == "full_attention":
-            shapes = [((4, 7, 32), np.uint16), ((4, 7, 32), np.uint16)]
+            shapes = [((4, 7, 32), np.float16), ((4, 7, 32), np.float16)]
         else:  # 2 * 16 * 8 + 48 * 8 = 640 channels
             shapes = [((48, 8, 8), np.float32), ((3, 640), np.uint16)]
             assert not any(array.any() for array in memory.read_state(layer))  # starts empty

@@ -35,7 +35,7 @@ class ModelMemory {
     std::vector<std::string> missing_weights() const;
 
     // What one layer remembers, always two arrays. `layer` counts all layers of the model.
-    //   Attention: keys and values, both BF16 [kv heads, max context, head size]
+    //   Attention: keys and values, both FP16 [kv heads, max context, head size]
     //   DeltaNet:  memory, FP32 [value heads, key size, value size], and the inputs of the
     //              convolution, BF16 [earlier tokens, channels]
     std::vector<Tensor> state(std::size_t layer) const;
