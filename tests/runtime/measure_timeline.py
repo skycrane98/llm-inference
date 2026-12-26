@@ -30,6 +30,8 @@ DELTANET_MATRICES = ["in_proj_qkv", "in_proj_b", "in_proj_a", "in_proj_z", "out_
 MLP_MATRICES = ["gate", "up", "down"]
 # With merged matrices, these belong to the matrix before them.
 FOLLOWERS = tuple(f"{n}.weight" for n in ("k_proj", "v_proj", "_z", "_a", "_b", "up_proj"))
+# These run after the output layer and still belong to the token.
+SAMPLING = ("find_best_kernel", "take_best_kernel")
 BYTES_PER_WEIGHT = 0.5 + 2 / 32  # a 4-bit code, and one FP16 scale for 32 weights
 
 
@@ -125,7 +127,8 @@ def report(database: Path, variant: str) -> None:
     ).fetchall()
     connection.close()
 
-    # A generated token ends with its last matrix, the output layer. So count matrices from the end.
+    # A generated token ends with its last matrix, the output layer, and the choice of the next one.
+    # So count matrices from the end.
     matrices = matrices_of_one_token(variant)
     products = [i for i, kernel in enumerate(kernels) if "int4_matvec" in kernel[2]]
     # Prompt tokens except the last one skip the output layer.
@@ -133,6 +136,10 @@ def report(database: Path, variant: str) -> None:
     if len(products) != expected:
         sys.exit(f"{len(products)} matrix products found, {expected} expected")
     ends = products[-1 - GENERATED_TOKENS * len(matrices) :: len(matrices)]
+    for token, end in enumerate(ends):
+        while end + 1 < len(kernels) and kernels[end + 1][2] in SAMPLING:
+            end += 1
+        ends[token] = end
 
     total = (kernels[ends[-1]][1] - kernels[ends[0]][1]) / GENERATED_TOKENS
     time, count = defaultdict(int), defaultdict(int)

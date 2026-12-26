@@ -62,7 +62,8 @@ class Engine {
     // are no tokens, if they do not fit, or if one is not in the vocabulary.
     void prefill(std::span<const int> tokens, const std::function<void()>& after_token);
 
-    // Generates up to `max_tokens`. Every token is in the state before `on_token` gets it.
+    // Generates up to `max_tokens`. Every token is in the state before `on_token` gets it. The next
+    // one may be chosen already then, so `on_token` must not change the state.
     StopReason decode(std::size_t max_tokens, const SamplingParams& sampling,
                       std::span<const int> stop_tokens, const std::function<bool(int)>& on_token);
 

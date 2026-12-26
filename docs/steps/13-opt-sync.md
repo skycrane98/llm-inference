@@ -6,7 +6,7 @@ This step was done after step 17, although its number is lower.
 
 ## In short
 
-The engine used to copy 248,320 scores to the CPU for every token, and the CPU chose the next token. Now the GPU chooses it, and only its number is copied. When always taking the most likely token, that is hardly faster: 41.5 instead of 41.4 tokens per second. But with the rules that chats use, it saves up to 30 ms per token: a token now takes 24 ms with every rule, instead of up to 54 ms.
+The engine used to copy 248,320 scores to the CPU for every token, and the CPU chose the next token. Now the GPU chooses it, and only its number is copied. When always taking the most likely token, that is hardly faster: 41.5 instead of 41.4 tokens per second. But with the rules that chats use, it saves up to 30 ms per token: a token now takes 24 ms with every rule that we measured, instead of up to 54 ms.
 
 ## The problem
 
@@ -22,10 +22,10 @@ We measured the time per token with these settings for the first time, and found
 
 | Rule | Time per token |
 |---|---|
-| The most likely token | 28.7 ms |
-| `temperature` 0.7 | 29.7 ms |
-| `temperature` 0.7, `top_k` 20, `top_p` 0.95 | 37.8 ms |
-| `temperature` 0.7, `top_p` 0.95 | 54.2 ms |
+| The most likely token | 23.9 ms |
+| `temperature` 0.7 | 37.3 ms |
+| `temperature` 0.7, `top_k` 20, `top_p` 0.95 | 38.0 ms |
+| `temperature` 0.7, `top_p` 0.95 | 54.4 ms |
 
 For `top_p`, the CPU sorts all 248,320 tokens, and the GPU waits.
 
@@ -79,7 +79,7 @@ uv run python tools/gpu_lock.py acquire --task 13
 uv run pytest tests/runtime/test_engine.py -s
 ```
 
-Expected: `61 passed` (more after later steps) in less than half a minute.
+Expected: `78 passed` (more after later steps) in less than half a minute.
 
 ### 2. Measure
 
@@ -92,6 +92,12 @@ uv run python tests/runtime/measure_sampling.py --variant gpu-sampling
 ```
 
 Expected: the times of both versions for four rules, after about a minute each. `graph` chooses on the CPU.
+
+```powershell
+uv run python tests/runtime/measure_timeline.py --variant gpu-sampling
+```
+
+Expected: the times of all kernels after half a minute.
 
 ```powershell
 uv run python -m llm_inference.bench engine --task 13 --power-mode "Turbo" --backend cuda --variant gpu-sampling --model Qwen3.8-27B-INT4
@@ -109,16 +115,14 @@ uv run python tools/gpu_lock.py release --task 13
 
 ### Time per token with different rules
 
-Median of five rounds with 60 tokens each, after a prompt of 128 tokens. These numbers come from `measure_sampling.py`, which prints them but does not write a file:
+Median of five runs with 60 tokens each, after a prompt of 128 tokens and one run to warm up. These numbers come from `measure_sampling.py`, which prints them but does not write a file:
 
 | Rule | On the CPU | On the GPU |
 |---|---|---|
-| The most likely token | 28.7 ms (24.0 to 29.5) | 23.9 ms (23.9 to 24.1) |
-| `temperature` 0.7 | 29.7 ms (27.0 to 29.9) | 24.0 ms (23.9 to 24.0) |
-| `temperature` 0.7, `top_k` 20, `top_p` 0.95 | 37.8 ms (35.4 to 38.0) | 24.1 ms (24.1 to 24.1) |
-| `temperature` 0.7, `top_p` 0.95 | **54.2 ms** (53.9 to 54.5) | **24.0 ms** (24.0 to 24.1) |
-
-The rules were measured in turns. After a rule with much work for the CPU, even the most likely token takes longer than in the benchmark, 28.7 instead of 24.2 ms. We did not find out why.
+| The most likely token | 23.9 ms (23.9 to 23.9) | 23.9 ms (23.9 to 23.9) |
+| `temperature` 0.7 | 37.3 ms (30.8 to 37.3) | 23.9 ms (23.9 to 24.0) |
+| `temperature` 0.7, `top_k` 20, `top_p` 0.95 | 38.0 ms (38.0 to 38.1) | 24.1 ms (24.1 to 24.1) |
+| `temperature` 0.7, `top_p` 0.95 | **54.4 ms** (54.3 to 54.4) | **24.0 ms** (24.0 to 24.1) |
 
 ### The benchmark
 
@@ -127,10 +131,9 @@ It always takes the most likely token. 128 prompt tokens and 256 generated ones,
 | Measurement | On the CPU | On the GPU | llama.cpp |
 |---|---|---|---|
 | Generated tokens per second | 41.38 | 41.54 (41.48 to 41.59) | 50.51 |
-| Gap between two tokens, in the profile | 0.40 ms | 0.05 ms | |
-| Gaps between kernels, in the profile | 0.33 ms | 0.50 ms | |
+| Gap between two tokens, in the profile | 0.38 ms | 0.17 ms | |
 
-The second row became shorter, but the third one longer: the time between the graph and the kernels after it counts there. Together, 0.18 ms per token are saved.
+With this simple rule, the CPU only has to copy and compare the scores. So there is little to gain: 0.2 ms of the gap, and 0.1 ms per token in the benchmark. We kept no file of the profile.
 
 ### Correctness
 
@@ -141,13 +144,14 @@ The second row became shorter, but the third one longer: the time between the gr
 | Final scores of the 27B, error | 0.0000163, limit 0.005 |
 | Generated tokens of the 27B | All 32 are the same as the saved ones |
 
-The versions do not only choose equally often, they choose the same token for the same random number. So we do not need statistics to compare them.
+The versions do not only choose equally often, they choose the same token for the same random number, in all cases that we tested. This is a stronger check than statistics. Very rarely, the choice could still differ: the shares are rounded to whole numbers, so the borders between the tokens on the line move a tiny bit.
 
 ## What we learned
 
-- **Measure what people will use.** Our benchmark with the simplest rule did not show that a chat could run at half the speed.
+- **Measure what people will use.** Our benchmark with the simplest rule did not show that a chat could run at less than half the speed.
 - **Sorting is often more than we need.** The question was "what is the score of the k-th token?". To answer it, four rounds of counting are enough.
 - **Whole numbers make parallel sums repeatable.** The result does not depend on which thread comes first.
+- **The order of measuring can change the result.** At first, we measured the four rules in turns. On the CPU, the simplest rule then took 28.7 instead of 23.9 ms, because it always came after the slowest one. We do not know why the engine stays slow for a while. Now each rule is measured on its own, after a run to warm up.
 
 ## Check your understanding
 

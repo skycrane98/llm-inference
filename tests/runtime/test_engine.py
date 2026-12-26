@@ -118,11 +118,11 @@ def small_model(tmp_path_factory) -> Path:
     return converted
 
 
-@pytest.fixture
-def engine(small_model):
+@pytest.fixture(params=["graph", KERNEL_VARIANTS[-1]])  # "graph" chooses tokens on the CPU
+def engine(small_model, request):
     from llm_inference.cuda import CudaEngine  # not at the top: CPU-only runs have no CUDA code
 
-    engine = CudaEngine()
+    engine = CudaEngine(request.param)
     engine.load(small_model, max_context=20)
     return engine
 
