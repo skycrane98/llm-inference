@@ -213,8 +213,12 @@ __device__ float over_token(float x, Combine combine) {
 //
 // There, a thread has a few numbers of each key, so every single score is a sum over 32 threads.
 // Here, a thread calculates the scores of 8 tokens of the cache alone, from the first number of
-// the keys to the last. So nothing must be added up between threads. Then the scores of 128 tokens
-// become shares, and each thread mixes a few columns of the values, again alone.
+// the keys to the last. Then the scores of 128 tokens become shares. Only for this, the threads of
+// a prompt token must exchange numbers. After that, each thread mixes a few columns of the values,
+// again alone.
+//
+// Hidden tokens get the share 0. If a value there is infinite in FP16, 0 * infinity is NaN, unlike
+// in attention_batch_kernel. Then the prompt is broken anyway.
 //
 // A block handles one key/value head and 8 prompt tokens. Each token has 16 threads, and each
 // thread handles all query heads of its token. kSharing may be larger than the real number of

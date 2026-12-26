@@ -7,6 +7,7 @@ both predict the token that really follows. Takes about four minutes.
     uv run python tests/golden/measure_rounding.py
 """
 
+import argparse
 import gc
 import os
 from pathlib import Path
@@ -38,11 +39,14 @@ def collect(variant: str, models_dir: Path, tokens: list[int], at_once: int) -> 
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--variant", default=NEWEST_VARIANT, help="the engine that rounds")
+    args = parser.parse_args()
     models_dir = Path(os.environ["ENGINE_MODELS_DIR"])
     tokens = read_tokens(models_dir)
     exact = collect("gpu-sampling", models_dir, tokens, 1)
     gc.collect()  # two copies of the 27B do not fit into the GPU
-    rounded = collect(NEWEST_VARIANT, models_dir, tokens, STEP)
+    rounded = collect(args.variant, models_dir, tokens, STEP)
 
     following = tokens[STEP::STEP]
     surprise = [

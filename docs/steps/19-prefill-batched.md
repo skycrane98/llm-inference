@@ -39,13 +39,13 @@ Only prompts are processed like this. When writing, the limit is reading the wei
 - **DeltaNet.** Its table changes with every token, and each token needs the table that the one before it left. So the tokens still go one after the other here. But the table stays in the fast shared memory until all 512 are finished.
 - **Short batches.** The matrix kernel always calculates tiles of 128 tokens. A batch of 4 takes as long as one of 128, so fewer than 10 tokens are processed one at a time.
 
-### Attention without sums between threads (part 2)
+### Scores without sums between threads (part 2)
 
 With long prompts, attention took most of the time: every token looks at all tokens before it. For each pair of tokens, a query and a key with 256 numbers each are multiplied and added up. The result is the score of the pair.
 
 In part 1, 32 threads shared this work, 8 numbers each. Then their 32 sums had to be added up, which takes 5 rounds of passing numbers between threads. This was more work than the 8 multiplications before it.
 
-In part 2, one thread calculates whole scores alone: for 6 query heads and 8 tokens of the cache at the same time, from the first of the 256 numbers to the last. That is 48 scores, and nothing has to be passed on. This is the same trick as in the matrix product. The values are mixed in the same way: each thread calculates 16 of the 256 columns, for 6 query heads.
+In part 2, one thread calculates whole scores alone: for 6 query heads and 8 tokens of the cache at the same time, from the first of the 256 numbers to the last. That is 48 scores, and nothing has to be passed on. Only turning 128 scores into shares still needs that, once for all of them. This is the same trick as in the matrix product. The values are mixed in the same way: each thread calculates 16 of the 256 columns, for 6 query heads.
 
 ## Code walkthrough
 
@@ -154,8 +154,8 @@ Trial with part 1, prompt tokens per second, median of five:
 |---|---|
 | FP32, saved prompt of the 27B (64 tokens) | Error of the scores 0.000036, limit 0.005. The next 32 tokens are the same |
 | FP32, 1,100 tokens in three batches | Error of the scores 0.0003, limit 0.005 |
-| The same two checks with the attention of part 2 | 0.000021 and 0.0003 |
-| INT8, saved prompt of the 27B | Error of the scores 0.0156, limit 0.03. The next 32 tokens are the same |
+| The same two checks with the attention of part 2 | 0.000021 and 0.0003, limit 0.005 |
+| INT8, saved prompt of the 27B | Error of the scores 0.0156, and 0.0148 with part 2, limit 0.03. The next 32 tokens are the same |
 | INT8, small model, the same prompt in different batches | Exactly the same scores |
 | INT8 product against an exact one with the same rounded inputs | Error 0.0000006 at most |
 
@@ -169,7 +169,7 @@ Does the rounding make the model worse? [`measure_rounding.py`](../../tests/gold
 | Same most likely token | | 98.8% | 99.5% |
 | Error of the scores | | 0.011 (median), 0.106 (largest) | 0.011 (median), 0.107 (largest) |
 
-Both differences in perplexity are about as large as their uncertainty. So we cannot tell them apart from zero, or from each other.
+Both differences in perplexity are about as large as their uncertainty. So we cannot tell them apart from zero. For part 1, add `--variant batched-prompt`.
 
 ## What we learned
 
@@ -178,7 +178,7 @@ Both differences in perplexity are about as large as their uncertainty. So we ca
 - **Rounding only some of the matrices did not help.** Each kind of matrix alone (inputs or outputs of attention and DeltaNet, or either half of the MLP) already gave errors of 0.2 to 0.4 on the worst of 14 prompts.
 - **The start of an answer is a little slower now.** After a pause, the GPU needs about two seconds to reach its full speed. The slow prompts used to hide that. Now it falls into the first tokens of the answer: 26.9 ms per token for the first 32, 24.7 ms for the next, then 24.0 ms as before. The benchmark warms the GPU up first, so it does not show this.
 - **Single kernels are measured too slow.** Started alone, the matrices took 1,489 microseconds per token, but only 1,082 inside the engine. So a table of where the time goes must come from the engine itself.
-- **Passing numbers between threads is expensive.** The new attention kernel does the same multiplications as the old one, but takes only a quarter of the time (3.7 times faster inside the engine).
+- **Passing numbers between threads is expensive.** The new attention kernel does at least as many multiplications as the old one, but takes only a quarter of the time (3.7 times faster inside the engine).
 - **We are still 2.6 times slower than llama.cpp with 128 tokens, and 3 times with 32,768.** The matrices now take most of the time again. The DeltaNet table is the next step.
 
 ## Check your understanding

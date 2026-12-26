@@ -241,7 +241,19 @@ def test_state_steps(heads, key_heads, key_dim, value_dim, tokens):
     )
 
 
-HEADS = [(24, 4, 256), (1, 1, 32), (6, 3, 64), (8, 1, 128), (2, 2, 256)]
+# The tiles have versions for 4, 6 and 8 query heads per key/value head. Numbers in between are
+# rounded up.
+HEADS = [
+    (24, 4, 256),
+    (1, 1, 32),
+    (6, 3, 64),
+    (8, 1, 128),
+    (2, 2, 256),
+    (4, 1, 256),
+    (5, 1, 64),
+    (7, 1, 32),
+    (3, 1, 128),
+]
 
 
 @pytest.mark.parametrize(("tokens", "position"), [(1, 0), (1, 6), (7, 0), (4, 2)])
@@ -313,9 +325,10 @@ def test_attention_batch(heads, kv_heads, size, tokens, position, size_of_scores
         return {"out": (mixed * gate.double().sigmoid()).float().reshape(tokens, heads * size)}
 
     context = position + tokens + 3
-    # The unused end of the cache is full of large numbers, so that reading it would show.
+    # The unused end of the cache is NaN, so that using a value from there would show. (The tiles
+    # replace hidden scores, so they would hide a key that is read from there.)
     keys, values = (random(kv_heads, context, size, seed=s).half() for s in (1, 2))
-    keys[:, position + tokens :] = values[:, position + tokens :] = 1000
+    keys[:, position + tokens :] = values[:, position + tokens :] = torch.nan
     check_kernel(
         "attention_batch",
         variant,
