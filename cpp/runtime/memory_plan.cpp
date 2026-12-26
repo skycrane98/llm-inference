@@ -56,7 +56,7 @@ std::size_t recurrent_layer_bytes(const ModelShape& shape) {
 }
 
 std::size_t conv_layer_bytes(const ModelShape& shape) {
-    return align_up(shape.conv_history * shape.conv_channels * 2);  // BF16
+    return align_up(shape.conv_history * shape.conv_channels * 4);  // FP32
 }
 
 MemoryPlan plan_memory(const ModelShape& shape, const std::vector<WeightSpec>& weights,

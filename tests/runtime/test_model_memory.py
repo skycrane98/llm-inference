@@ -133,7 +133,7 @@ def test_state_of_each_layer_is_separate_and_can_be_cleared(runtime, native):
         if kind == "full_attention":
             shapes = [((4, 7, 32), np.float16), ((4, 7, 32), np.float16)]
         else:  # 2 * 16 * 8 + 48 * 8 = 640 channels
-            shapes = [((48, 8, 8), np.float32), ((3, 640), np.uint16)]
+            shapes = [((48, 8, 8), np.float32), ((3, 640), np.float32)]
             assert not any(array.any() for array in memory.read_state(layer))  # starts empty
         arrays = [(rng.random(shape) * 1000).astype(dtype) for shape, dtype in shapes]
         memory.write_state(layer, *arrays)
@@ -157,8 +157,8 @@ def test_plan_of_the_27b(runtime, native):
     assert plan.kv_cache == 32768 * 64 * 1024
     # 48 layers x 48 heads x 128 x 128 numbers x 4 bytes
     assert plan.recurrent_state == 150_994_944
-    # 48 layers x 3 tokens x 10240 channels x 2 bytes
-    assert plan.conv_state == 2_949_120
+    # 48 layers x 3 tokens x 10240 channels x 4 bytes
+    assert plan.conv_state == 5_898_240
     # One row of the embedding table is 5120 numbers x 4.5 bits
     assert plan.cpu_weights == 248320 * 2880
     assert plan.gpu_weights / 1e9 == pytest.approx(14.4, abs=0.05)  # the size used for all ceilings

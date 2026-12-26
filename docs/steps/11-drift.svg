@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 400" width="720" height="400" role="img" aria-label="Error of a DeltaNet layer by length of text">
+<style>
+  text { font: 13px system-ui, sans-serif; fill: #666666 }
+  .title { font-size: 16px; font-weight: 600; fill: #191919 }
+  .value { fill: #191919 }
+  .surface { fill: #ffffff }
+  .bar { fill: #257de0 }
+  .axis { stroke: #d9d9d9 }
+  @media (prefers-color-scheme: dark) {
+    text { fill: #9c9c9c }
+    .title, .value { fill: #efefef }
+    .surface { fill: #191919 }
+    .bar { fill: #338ced }
+    .axis { stroke: #3a3a3a }
+  }
+.s1{stroke:#257de0}.d1{fill:#257de0}.s2{stroke:#f47230}.d2{fill:#f47230}.s3{stroke:#00b894}.d3{fill:#00b894}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.ring{stroke:#ffffff;stroke-width:2}.limit{stroke:#666666;stroke-width:1.5;stroke-dasharray:6 4}@media (prefers-color-scheme:dark){.s1{stroke:#338ced}.d1{fill:#338ced}.s2{stroke:#e76624}.d2{fill:#e76624}.s3{stroke:#00a888}.d3{fill:#00a888}.ring{stroke:#191919}.limit{stroke:#9c9c9c}}</style>
+<rect class="surface" width="720" height="400"/>
+<text class="title" x="16" y="26">Rounding errors in DeltaNet, by length of the text</text>
+<text x="16" y="46">Relative error in layer 0 of the 27B. Both axes are logarithmic.</text>
+<line class="line s1" x1="16" x2="36" y1="66" y2="66"/>
+<text x="44" y="70.5">PyTorch against the exact memory (WikiText-2)</text>
+<line class="line s2" x1="16" x2="36" y1="83" y2="83"/>
+<text x="44" y="87.5">CUDA kernels against PyTorch: memory</text>
+<line class="line s3" x1="16" x2="36" y1="100" y2="100"/>
+<text x="44" y="104.5">CUDA kernels against PyTorch: output, worst of 64 tokens</text>
+<line class="axis" x1="84" x2="696" y1="352.0" y2="352.0"/>
+<text x="76" y="356.5" text-anchor="end">0.0000001</text>
+<line class="axis" x1="84" x2="696" y1="276.0" y2="276.0"/>
+<text x="76" y="280.5" text-anchor="end">0.000001</text>
+<line class="axis" x1="84" x2="696" y1="200.0" y2="200.0"/>
+<text x="76" y="204.5" text-anchor="end">0.00001</text>
+<line class="axis" x1="84" x2="696" y1="124.0" y2="124.0"/>
+<text x="76" y="128.5" text-anchor="end">0.0001</text>
+<text x="84.0" y="372" text-anchor="middle">64</text>
+<text x="152.0" y="372" text-anchor="middle">128</text>
+<text x="220.0" y="372" text-anchor="middle">256</text>
+<text x="288.0" y="372" text-anchor="middle">512</text>
+<text x="356.0" y="372" text-anchor="middle">1,024</text>
+<text x="424.0" y="372" text-anchor="middle">2,048</text>
+<text x="492.0" y="372" text-anchor="middle">4,096</text>
+<text x="560.0" y="372" text-anchor="middle">8,192</text>
+<text x="628.0" y="372" text-anchor="middle">16,384</text>
+<text x="696.0" y="372" text-anchor="middle">32,768</text>
+<text x="390.0" y="392" text-anchor="middle">Tokens</text>
+<line class="limit" x1="84" x2="696" y1="146.9" y2="146.9"/>
+<text x="88" y="140.9">Limit 0.00005</text>
+<polyline class="line s1" points="84.0,300.0 152.0,286.8 220.0,275.6 288.0,265.9 356.0,248.9 424.0,236.5 492.0,218.1 560.0,207.6 628.0,190.7 696.0,176.5"/>
+<circle class="ring d1" cx="696.0" cy="176.5" r="5"><title>PyTorch against the exact memory (WikiText-2): 0.0000204 after 32,768 tokens</title></circle>
+<polyline class="line s2" points="84.0,278.6 152.0,272.1 191.8,268.4 220.0,268.2 241.9,268.1 259.8,265.5 274.9,262.4 288.0,255.0 299.6,248.1 309.9,244.5 319.2,241.9 327.8,246.5 335.6,244.6 342.9,245.6 349.7,244.2 356.0,241.5 360.7,239.3"/>
+<circle class="ring d2" cx="360.7" cy="239.3" r="5"><title>CUDA kernels against PyTorch: memory: 0.0000030 after 1,074 tokens</title></circle>
+<polyline class="line s3" points="84.0,254.2 152.0,249.0 191.8,249.0 220.0,251.8 241.9,255.6 259.8,251.3 274.9,249.3 288.0,230.6 299.6,254.6 309.9,253.0 319.2,247.7 327.8,263.6 335.6,240.9 342.9,252.1 349.7,246.8 356.0,247.6 360.7,247.5"/>
+<circle class="ring d3" cx="360.7" cy="247.5" r="5"><title>CUDA kernels against PyTorch: output, worst of 64 tokens: 0.0000024 after 1,074 tokens</title></circle>
+</svg>
