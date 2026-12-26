@@ -11,6 +11,7 @@ namespace llm {
 void register_linear(KernelRegistry& registry);
 void register_attention(KernelRegistry& registry);
 void register_deltanet(KernelRegistry& registry);
+void register_prefill(KernelRegistry& registry);
 void register_test_kernels(KernelRegistry& registry);
 
 const KernelRegistry& kernel_registry() {
@@ -19,6 +20,7 @@ const KernelRegistry& kernel_registry() {
         register_linear(r);
         register_attention(r);
         register_deltanet(r);
+        register_prefill(r);
         register_test_kernels(r);
         return r;
     }();
