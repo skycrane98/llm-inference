@@ -1,10 +1,10 @@
 # Step 12: The complete CUDA engine
 
-**Task:** 12, part 1 · **PR:** [#17](https://github.com/skycrane98/llm-inference/pull/17) · **Previous step:** [11, Gated DeltaNet kernels](11-kernels-deltanet.md)
+**Task:** 12 · **PRs:** [#17](https://github.com/skycrane98/llm-inference/pull/17) (engine), part 2 (speed and profile) · **Previous step:** [11, Gated DeltaNet kernels](11-kernels-deltanet.md)
 
 ## In short
 
-The kernels of the last three steps are now connected. The 27B reads a prompt and writes a reply with our own CUDA code, and PyTorch is not involved in any calculation. All layers, the complete state and the scores agree with the outputs saved in [step 07](07-start-speed.md), and so do all 32 generated tokens. The engine writes about 4.7 tokens per second in a trial. The official speed and a profile follow in part 2.
+The kernels of the last three steps are now connected. The 27B reads a prompt and writes a reply with our own CUDA code, and PyTorch is not involved in any calculation. All layers, the complete state and the scores agree with the outputs saved in [step 07](07-start-speed.md), and so do all 32 generated tokens. The engine writes about 4.7 tokens per second in a trial and uses 8% of the memory bandwidth. The profile shows why: the GPU is almost always busy, but 80% of the time goes to matrix products that read their weights far too slowly.
 
 ## The problem
 
@@ -100,7 +100,7 @@ The first version of the tests found 19. It missed the last one: with a random n
 
 ## Trial numbers
 
-These are not official. The official measurement comes with part 2.
+These are not official. The official speed is at the end of this guide.
 
 | Measurement | Value |
 |---|---|
@@ -111,8 +111,46 @@ These are not official. The official measurement comes with part 2.
 | The same with `top_p` 0.95 | 230 ms |
 | Saving and restoring a snapshot after 16 tokens | 49 and 16 ms |
 
-- **There is a gap.** Before this step, we added up the time of all kernels, each measured alone: 172.5 ms per token. The engine needs about 39 ms more. We have not measured yet where they go. The profile in part 2 should show it.
 - **`top_p` costs 19 ms per token,** because the CPU sorts up to 248,320 numbers. The most likely token takes 0.03 ms to find.
+
+## Where does the time go?
+
+NVIDIA's profiler Nsight Systems writes down when every kernel starts and ends. Our script [`measure_timeline.py`](../../tests/runtime/measure_timeline.py) adds that up for 32 generated tokens after a prompt of 128. This is one token:
+
+| | Kernels | Time | Share | Weights read at |
+|---|---|---|---|---|
+| Matrix 5,120 × 17,408 (MLP, `down`) | 64 | 58.2 ms | 27.4% | 55 GB/s |
+| Matrix 17,408 × 5,120 (MLP, `gate` and `up`) | 128 | 36.5 ms | 17.2% | 176 GB/s |
+| `rms_norm` | 161 | 34.8 ms | 16.4% | |
+| Matrix 5,120 × 6,144 (output of the mixer) | 64 | 21.0 ms | 9.9% | 54 GB/s |
+| Matrix 10,240 × 5,120 | 48 | 13.3 ms | 6.3% | 106 GB/s |
+| Matrix 6,144 × 5,120 | 48 | 13.2 ms | 6.2% | 65 GB/s |
+| Matrices with 48 rows | 96 | 10.0 ms | 4.7% | |
+| Matrix 1,024 × 5,120 | 32 | 8.7 ms | 4.1% | 11 GB/s |
+| Matrix 12,288 × 5,120 | 16 | 4.5 ms | 2.1% | 126 GB/s |
+| Matrix 248,320 × 5,120 (output layer) | 1 | 3.5 ms | 1.7% | 203 GB/s |
+| All other kernels | 912 | 3.6 ms | 1.7% | |
+| Gaps between kernels | | 4.4 ms | 2.1% | |
+| Gap between two tokens | | 0.5 ms | 0.2% | |
+| **Total** | **1,570** | **212.1 ms** | | |
+
+- **The GPU hardly ever waits.** All gaps together are 4.9 ms, or 2.3%. Removing them would not make the engine noticeably faster today. That changes later: if a token took 20 ms, the same gaps would be a quarter of it.
+- **The matrix products take 80% of the time.** The memory can deliver 870 GB/s ([step 02](02-bench-harness.md)), but the best matrix reaches 203.
+- **The number of rows decides.** The kernel uses one thread per row, and each thread reads its row byte by byte. With 1,024 rows, only 1,024 threads work, and most of the GPU has nothing to do. The matrix with 12,288 rows is 12 times as large, but takes about the same time: 0.28 ms.
+- **`rms_norm` is slow for the same reason.** It uses a single thread for the 5,120 numbers of a layer. Its 16% are easy to win.
+
+### How much of the memory bandwidth is used?
+
+For every token, the GPU must at least read all weights once, read and write DeltaNet's memory, and read the keys and values so far. For 128 prompt tokens and 256 generated ones:
+
+| | GB per token |
+|---|---|
+| Weights | 14.418 |
+| DeltaNet memory, read and written | 0.302 |
+| Keys and values, on average | 0.017 |
+| **Sum** | **14.736** |
+
+At 870 GB/s, that takes 16.9 ms. So with this approach, no engine on this GPU can write more than about 59 tokens per second. We are at 4.7, or 8% of it.
 
 ## Run it yourself
 
@@ -156,12 +194,31 @@ uv run pytest
 
 Expected: `491 passed`, in 4 to 5 minutes.
 
+### 5. Measure the official speed
+
+Connect the power supply, set the power mode to Turbo, and leave the laptop alone during the measurement.
+
+```powershell
+uv run python -m llm_inference.bench engine --task 12 --power-mode "Turbo" --backend cuda --model Qwen3.8-27B-INT4
+```
+
+Expected: after about 8 minutes, the speeds and `Result written: ...`. It generates 256 tokens after a prompt of 128, once to warm up and then five times. There is no progress display.
+
+### 6. See where the time goes
+
+```powershell
+uv run python tests/runtime/measure_timeline.py
+```
+
+Expected: a table like the one above, after about a minute. With `--keep profile`, the recording stays in the folder `profile`, and you can open `engine.nsys-rep` in Nsight Systems. Do not commit that folder.
+
 ```powershell
 uv run python tools/gpu_lock.py release --task 12
 ```
 
 | If you see | Do this |
 |---|---|
+| `Nsight Systems was not found` | It comes with the CUDA Toolkit. Repair the installation, or add `nsys` to the PATH |
 | `has no attribute 'Engine'` | The build is older than this step: do part 1 |
 | `skipped` | The converted 27B or the saved outputs are missing. The message names the file |
 | `do not fit into the GPU memory` | Close other programs that use the GPU, or ask for fewer tokens |
@@ -176,12 +233,25 @@ uv run python tools/gpu_lock.py release --task 12
 | 27B: generated tokens | the same | |
 | All tests | 491 passed, run in four groups | |
 
-The first three come from part 2, the last one from part 4. This part has no file for `results/`.
+The first three come from part 2, the last one from part 4.
+
+The speed from part 5, with 128 prompt tokens and 256 generated ones. Commit the new file in `results/`:
+
+| Measurement | Agent's trial (16 and 32 tokens) | Official |
+|---|---|---|
+| Prompt tokens per second | 4.82 | |
+| Generated tokens per second | 4.72 | |
+| Time to the first token | 3.5 s | |
+| Joules per generated token | 42.0 | |
+| Use of the measured bandwidth | 8.0% | |
+
+The energy and the time to the first token depend on the length of the prompt, so the official values will be different.
 
 ## What we learned
 
 - **Errors grow over the layers, but slowly.** A single layer had an error of about 0.000003 (step 11). After 64 layers in a row, the worst layer output is at 0.000022.
 - **A test model must follow the rules of the real one.** The small model first differed from PyTorch by 0.8%. The engine stores norms and other small weights in BF16. The 27B's weights fit into that exactly, but the small model's random numbers do not. After PyTorch got the rounded numbers too, the error was 0.000002.
+- **Measure in the real program.** Before the profile, we had added up kernels that were measured one by one, and seemed to be missing 39 ms per token. That was a mistake in our sum: it treated all three matrices of the MLP as equally fast, but `down` takes three times as long as the others. The profile shows that no such gap exists.
 - **A comparison with itself proves little.** 4 + 4 = 8 held for the broken random numbers as well.
 
 ## Check your understanding
@@ -210,8 +280,14 @@ The first three come from part 2, the last one from part 4. This part has no fil
    Yes. It is added before the caller gets it. What the caller has seen and what the model remembers are therefore always the same.
    </details>
 
-5. The sum of all kernel times is 172.5 ms, but a token takes 212 ms. Name a possible reason.
+5. The matrix with 1,024 rows is 12 times smaller than the one with 12,288 rows. Why does it take the same time?
    <details><summary>Answer</summary>
 
-   The GPU may be idle between two kernels, for example if the CPU cannot start them fast enough. It may also run at other clocks than in the separate measurement. Only a profile can tell.
+   Every row has its own thread, and all rows are equally long. So each thread has the same amount of work, and the GPU has room for all 12,288 at once. With 1,024 rows, most of it is idle.
+   </details>
+
+6. The gaps are only 2.3% of the time. Why will they matter later?
+   <details><summary>Answer</summary>
+
+   Faster kernels do not make the gaps shorter. The 4.9 ms stay, while the total gets smaller, so their share grows.
    </details>

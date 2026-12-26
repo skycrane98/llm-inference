@@ -9,6 +9,7 @@ import _thread
 import dataclasses
 import gc
 import json
+import math
 import sys
 import threading
 from pathlib import Path
@@ -25,6 +26,7 @@ from test_int4_model import SMALL, write_gguf
 
 from llm_inference.api import FakeEngine, SamplingParams, StopReason
 from llm_inference.model.config import FULL_ATTENTION, load_config
+from llm_inference.model.weights import EMBEDDING, expected_shapes
 from llm_inference.quant.checkpoint import open_checkpoint
 from llm_inference.quant.convert import convert
 from llm_inference.quant.int4 import Int4Matrix
@@ -350,5 +352,12 @@ def test_the_27b_calculates_the_saved_scores(models_dir):
     engine.load(models_dir / info.model, max_context=1000)
     ours = calculate(engine, saved.prompt, len(saved.generated))
     stats = engine.stats()
+    # Counted here from the shapes alone: weights, memory twice, and the cache for 128 + 1 to 256.
+    config = load_config(models_dir / info.model)
+    bytes_per_token = 48 * 2 * (48 * 128 * 128 * 4) + 16 * 2 * 4 * 256 * 2 * (128 + 257 / 2)
+    for name, shape in expected_shapes(config).items():
+        if name != EMBEDDING:
+            bytes_per_token += math.prod(shape) * (0.5625 if len(shape) == 2 else 2)
+    assert engine.bytes_per_token(128, 256) == pytest.approx(bytes_per_token, rel=1e-4)
     print(f"\n27B: {stats.decode_seconds / stats.generated_tokens * 1000:.1f} ms per token", end="")
     check_scores(ours, saved, "27B")

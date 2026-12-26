@@ -67,7 +67,7 @@ def _parse_arguments() -> argparse.Namespace:
     commands.add_parser("sizes", parents=[task], help="read speed for different buffer sizes")
 
     engine = commands.add_parser("engine", parents=[common], help="measure an engine")
-    engine.add_argument("--backend", required=True, choices=["fake", "reference"])
+    engine.add_argument("--backend", required=True, choices=["fake", "reference", "cuda"])
     engine.add_argument("--model", help="folder name inside ENGINE_MODELS_DIR")
     engine.add_argument("--prompt-set", default="prose", choices=prompt_sets())
     engine.add_argument("--prompt-tokens", type=int, default=128)
@@ -131,6 +131,7 @@ def _sizes() -> None:
 def _engine(args: argparse.Namespace) -> None:
     origin, machine = Origin.now(args.task), describe_machine(args.power_mode)
     engine: Engine
+    kernel_variant = bytes_per_token = None
     if args.backend == "fake":
         engine, model_dir, model, weight_format = FakeEngine(), Path(), "none", "none"
         prompt = build_prompt(args.prompt_set, args.prompt_tokens, lambda text: [1] * len(text))
@@ -139,21 +140,31 @@ def _engine(args: argparse.Namespace) -> None:
         from llm_inference.model.config import load_config
         from llm_inference.model.tokenizer import ChatTokenizer
         from llm_inference.quant.checkpoint import Int4Checkpoint, open_checkpoint
-        from llm_inference.reference.model import ReferenceEngine
 
         if "ENGINE_MODELS_DIR" not in os.environ:
             sys.exit("Set ENGINE_MODELS_DIR to the folder with the downloaded models.")
-        engine, model = ReferenceEngine(), args.model
+        model = args.model
         model_dir = Path(os.environ["ENGINE_MODELS_DIR"]) / model
         checkpoint = open_checkpoint(model_dir, load_config(model_dir))  # reads no weights yet
         weight_format = "int4" if isinstance(checkpoint, Int4Checkpoint) else "bf16"
         prompt = build_prompt(args.prompt_set, args.prompt_tokens, ChatTokenizer(model_dir).encode)
+        if args.backend == "cuda":
+            from llm_inference.cuda import CudaEngine
+
+            engine = CudaEngine()
+            kernel_variant = engine.kernel_variant
+        else:
+            from llm_inference.reference.model import ReferenceEngine
+
+            engine = ReferenceEngine()
 
     context = args.prompt_tokens + args.generate
     engine.load(model_dir, max_context=context)
+    if args.backend == "cuda":
+        bytes_per_token = engine.bytes_per_token(args.prompt_tokens, args.generate)
     workload = Workload(
         backend=args.backend,
-        kernel_variant=None,
+        kernel_variant=kernel_variant,
         model=model,
         model_revision=_model_revision(model_dir),
         weight_format=weight_format,
@@ -171,6 +182,7 @@ def _engine(args: argparse.Namespace) -> None:
         GpuMonitor(),
         origin,
         machine,
+        bytes_per_token=bytes_per_token,
         measured_gb_per_s=_measured_bandwidth(),
     )
     for name, unit in (
@@ -181,6 +193,11 @@ def _engine(args: argparse.Namespace) -> None:
     ):
         summary = getattr(result, name)
         print(f"{summary.median:10.3f}  {unit} ({summary.min:.3f} to {summary.max:.3f})")
+    if use := result.bandwidth_use:
+        print(
+            f"{use.of_measured:10.1%}  of the measured memory bandwidth "
+            f"({use.bytes_per_token / 1e9:.3f} GB per token)"
+        )
     _print_conditions(result.conditions)
     _save(result, args.output, f"{args.backend}-{model}-{weight_format}-{args.prompt_tokens}")
 

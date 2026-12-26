@@ -43,7 +43,7 @@ class CudaEngine:
     """`Engine` in api.py explains the methods."""
 
     def __init__(self, kernel_variant: str = "simple") -> None:
-        self._kernel_variant = kernel_variant
+        self.kernel_variant = kernel_variant
         self._engine: _native.Engine | None = None
         self._stats = EngineStats()
 
@@ -54,10 +54,11 @@ class CudaEngine:
         config = load_config(model_dir)
         self._stop_tokens = ChatTokenizer(model_dir).stop_tokens
         self._model_dir = model_dir
+        self._max_context = max_context
         self._memory = None
         self._memory = load_int4(model_dir, max_context)
         self._engine = _native.Engine(
-            self._memory, config.rms_norm_eps, rope_frequencies(config), self._kernel_variant
+            self._memory, config.rms_norm_eps, rope_frequencies(config), self.kernel_variant
         )
         self._stats = EngineStats()
 
@@ -123,6 +124,18 @@ class CudaEngine:
 
     def stats(self) -> EngineStats:
         return self._stats
+
+    def bytes_per_token(self, prompt_tokens: int, generated_tokens: int) -> float:
+        """What the GPU must at least move for one generated token, on average over a reply.
+
+        Every weight is read once, DeltaNet's memory is read and written, and attention reads the
+        keys and values of all tokens so far, including the new one.
+        """
+        self._loaded()
+        plan = self._memory.plan
+        tokens_in_cache = prompt_tokens + (generated_tokens + 1) / 2
+        cache_per_token = plan.kv_cache / self._max_context
+        return plan.gpu_weights + 2 * plan.recurrent_state + cache_per_token * tokens_in_cache
 
     # For tests: what the engine calculated on the way to the scores.
 
