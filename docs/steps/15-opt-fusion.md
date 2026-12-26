@@ -1,6 +1,6 @@
 # Step 15: Fewer and larger kernels
 
-**Task:** 15 · **PR:** PRLINK · **Previous step:** [03, How fast is llama.cpp?](03-llamacpp-baseline.md)
+**Task:** 15 · **PR:** [#22](https://github.com/skycrane98/llm-inference/pull/22) · **Previous step:** [03, How fast is llama.cpp?](03-llamacpp-baseline.md)
 
 ## In short
 
