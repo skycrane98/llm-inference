@@ -144,10 +144,6 @@ This is optional and takes about 80 seconds:
 uv run python tests/golden/measure_outputs.py
 ```
 
-```powershell
-uv run python tools/gpu_lock.py release --task 07
-```
-
 ### 5. Run the tests
 
 ```powershell
@@ -155,6 +151,12 @@ uv run pytest
 ```
 
 Expected: `242 passed`, in about 3 minutes.
+
+### 6. Release the GPU
+
+```powershell
+uv run python tools/gpu_lock.py release --task 07
+```
 
 | If you see | Do this |
 |---|---|
