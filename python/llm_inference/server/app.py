@@ -17,12 +17,13 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from llm_inference.server.chat import Chat, Job, Result
+from llm_inference.server.metrics import CONTENT_TYPE
 from llm_inference.server.protocol import ApiError, ChatRequest, explain
 from llm_inference.server.text import Piece
 
@@ -102,6 +103,25 @@ def _usage(result: Result) -> dict[str, Any]:
     }
 
 
+def _energy(result: Result) -> dict[str, Any]:
+    """An extra field that OpenAI's API does not have. Empty if the energy was not measured."""
+    prompt, generation = result.usage.prompt, result.usage.generation
+    if prompt.joules is None or generation.joules is None:
+        return {}
+    total = prompt.joules + generation.joules
+    energy = {
+        "prompt_joules": prompt.joules,
+        "generation_joules": generation.joules,
+        "total_joules": total,
+    }
+    if prompt.above_idle_joules is not None and generation.above_idle_joules is not None:
+        energy["above_idle_joules"] = prompt.above_idle_joules + generation.above_idle_joules
+    if result.completion_tokens:
+        # Of the whole request, as in our benchmark.
+        energy["joules_per_token"] = total / result.completion_tokens
+    return {"energy": {name: round(value, 3) for name, value in energy.items()}}
+
+
 def _delta(piece: Piece) -> dict[str, str]:
     parts = {"reasoning_content": piece.reasoning, "content": piece.content}
     return {name: text for name, text in parts.items() if text}
@@ -127,15 +147,19 @@ async def _whole_reply(run: _Run, head: dict[str, Any]) -> dict[str, Any] | None
         "logprobs": None,
         "finish_reason": result.finish_reason,
     }
-    return head | {"object": "chat.completion", "choices": [choice], "usage": _usage(result)}
+    body = {"object": "chat.completion", "choices": [choice], "usage": _usage(result)}
+    return head | body | _energy(result)
 
 
 async def _events(run: _Run, head: dict[str, Any], include_usage: bool) -> AsyncIterator[str]:
     """The reply as server-sent events: lines that start with "data: "."""
 
-    def event(delta: dict[str, str], finish_reason: str | None = None) -> str:
+    def event(
+        delta: dict[str, str], finish_reason: str | None = None, extra: dict[str, Any] | None = None
+    ) -> str:
         choice = {"index": 0, "delta": delta, "logprobs": None, "finish_reason": finish_reason}
-        return line({"choices": [choice]} | ({"usage": None} if include_usage else {}))
+        usage = {"usage": None} if include_usage else {}
+        return line({"choices": [choice]} | usage | (extra or {}))
 
     def line(content: dict[str, Any]) -> str:
         body = head | {"object": "chat.completion.chunk"} | content
@@ -147,9 +171,11 @@ async def _events(run: _Run, head: dict[str, Any], include_usage: bool) -> Async
             if isinstance(item, Piece):
                 yield event(_delta(item))
                 continue
-            yield event({}, item.finish_reason)
             if include_usage:
-                yield line({"choices": [], "usage": _usage(item)})
+                yield event({}, item.finish_reason)
+                yield line({"choices": [], "usage": _usage(item)} | _energy(item))
+            else:
+                yield event({}, item.finish_reason, _energy(item))
             yield "data: [DONE]\n\n"
     except Exception as error:  # the status 200 is already sent, so the error is an event
         yield f"data: {json.dumps(_internal_error(error).body)}\n\n"
@@ -233,6 +259,11 @@ def create_app(chat: Chat, allowed_hosts: list[str]) -> FastAPI:
             message = f"the model '{name}' does not exist"
             raise ApiError(message, status=404, param="model", code="model_not_found")
         return model
+
+    @app.get("/metrics")
+    async def metrics() -> Response:
+        text = chat.metrics.text(chat.meter)
+        return PlainTextResponse(text, media_type=CONTENT_TYPE)
 
     @app.post("/v1/chat/completions")
     async def chat_completions(body: ChatRequest, request: Request) -> Response:
