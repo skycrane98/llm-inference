@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 488" width="720" height="488" role="img" aria-label="Decode speed by step">
+<style>
+  text { font: 13px system-ui, sans-serif; fill: #666666 }
+  .title { font-size: 16px; font-weight: 600; fill: #191919 }
+  .value { fill: #191919 }
+  .surface { fill: #ffffff }
+  .bar { fill: #257de0 }
+  .axis { stroke: #d9d9d9 }
+  @media (prefers-color-scheme: dark) {
+    text { fill: #9c9c9c }
+    .title, .value { fill: #efefef }
+    .surface { fill: #191919 }
+    .bar { fill: #338ced }
+    .axis { stroke: #3a3a3a }
+  }
+</style>
+<rect class="surface" width="720" height="488"/>
+<text class="title" x="16" y="26">Generated tokens per second</text>
+<text x="16" y="46">Qwen3.8-27B-INT4, 128 prompt tokens, 256 generated, median of all runs</text>
+<text x="210" y="85.5" text-anchor="end">12 cuda simple, int4</text>
+<path class="bar" d="M220 72.0h37.0q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>4.7 tokens per second (4.7 to 4.7 in 5 runs)</title></path>
+<text class="value" x="269.0" y="85.5">4.7</text>
+<text x="210" y="119.5" text-anchor="end">14 cuda int4-wide, int4</text>
+<path class="bar" d="M220 106.0h127.3q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>15.1 tokens per second (14.8 to 15.1 in 5 runs)</title></path>
+<text class="value" x="359.3" y="119.5">15.1</text>
+<text x="210" y="153.5" text-anchor="end">15 cuda rms-norm, int4</text>
+<path class="bar" d="M220 140.0h240.1q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>28.0 tokens per second (27.9 to 28.1 in 5 runs)</title></path>
+<text class="value" x="472.1" y="153.5">28.0</text>
+<text x="210" y="187.5" text-anchor="end">15 cuda merged-matrices, int4</text>
+<path class="bar" d="M220 174.0h265.5q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>30.9 tokens per second (30.6 to 31.1 in 5 runs)</title></path>
+<text class="value" x="497.5" y="187.5">30.9</text>
+<text x="210" y="221.5" text-anchor="end">16 cuda fused-deltanet, int4</text>
+<path class="bar" d="M220 208.0h324.5q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>37.7 tokens per second (37.7 to 37.8 in 5 runs)</title></path>
+<text class="value" x="556.5" y="221.5">37.7</text>
+<text x="210" y="255.5" text-anchor="end">15 cuda fused-attention, int4</text>
+<path class="bar" d="M220 242.0h338.5q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>39.3 tokens per second (39.3 to 39.5 in 5 runs)</title></path>
+<text class="value" x="570.5" y="255.5">39.3</text>
+<text x="210" y="289.5" text-anchor="end">17 cuda graph, int4</text>
+<path class="bar" d="M220 276.0h356.4q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>41.4 tokens per second (41.4 to 41.5 in 5 runs)</title></path>
+<text class="value" x="588.4" y="289.5">41.4</text>
+<text x="210" y="323.5" text-anchor="end">13 cuda gpu-sampling, int4</text>
+<path class="bar" d="M220 310.0h357.8q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>41.5 tokens per second (41.5 to 41.6 in 5 runs)</title></path>
+<text class="value" x="589.8" y="323.5">41.5</text>
+<text x="210" y="357.5" text-anchor="end">19 cuda batched-prompt, int4</text>
+<path class="bar" d="M220 344.0h358.4q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>41.6 tokens per second (41.5 to 41.6 in 5 runs)</title></path>
+<text class="value" x="590.4" y="357.5">41.6</text>
+<text x="210" y="391.5" text-anchor="end">19 cuda tiled-attention, int4</text>
+<path class="bar" d="M220 378.0h358.4q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>41.6 tokens per second (41.5 to 41.7 in 5 runs)</title></path>
+<text class="value" x="590.4" y="391.5">41.6</text>
+<text x="210" y="425.5" text-anchor="end">20 cuda chunked-deltanet, int4</text>
+<path class="bar" d="M220 412.0h359.6q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>41.7 tokens per second (41.2 to 41.9 in 5 runs)</title></path>
+<text class="value" x="591.6" y="425.5">41.7</text>
+<text x="210" y="459.5" text-anchor="end">03 llama.cpp b13713, int4</text>
+<path class="bar" d="M220 446.0h436.0q4.0 0 4.0 4.0v10.0q0 4.0 -4.0 4.0H220z"><title>50.5 tokens per second (50.4 to 50.9 in 5 runs)</title></path>
+<text class="value" x="668.0" y="459.5">50.5</text>
+<line class="axis" x1="220" x2="220" y1="64" y2="472"/>
+</svg>

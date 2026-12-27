@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="A 27B language model on a laptop GPU, with CUDA kernels written for it: every optimization step, measured.">
+<title>A 27B model on a laptop GPU, step by step</title>
+<style>
+:root {
+  --surface: #ffffff; --card: #f7f7f7; --text: #191919; --quiet: #5f5f5f; --line: #e2e2e2;
+  --ours: #257de0; --llama: #f47230; --mode: #00b894; --link: #1757ac;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #191919; --card: #222222; --text: #efefef; --quiet: #a6a6a6; --line: #383838;
+    --ours: #338ced; --llama: #e76624; --mode: #00a888; --link: #84b9f3;
+  }
+}
+* { box-sizing: border-box }
+body {
+  margin: 0; background: var(--surface); color: var(--text);
+  font: 16px/1.55 system-ui, sans-serif;
+}
+main { max-width: 860px; margin: 0 auto; padding: 40px 20px 64px }
+h1 { font-size: clamp(26px, 5vw, 36px); line-height: 1.2; margin: 0 0 12px }
+h2 { font-size: 22px; margin: 56px 0 8px }
+h3 { font-size: 16px; margin: 0 }
+h4 { font-size: 13px; font-weight: 600; margin: 16px 0 4px }
+p { margin: 0 0 12px; max-width: 68ch }
+a { color: var(--link) }
+.note { color: var(--quiet); font-size: 14px }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 28px 0; padding: 0; list-style: none }
+.facts li, .card { background: var(--card); border-radius: 8px; padding: 16px }
+.facts strong { display: block; font-size: 28px; line-height: 1.2 }
+.facts span { color: var(--quiet); font-size: 14px }
+.choice { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 }
+button {
+  font: inherit; font-size: 14px; padding: 6px 14px; border-radius: 999px; cursor: pointer;
+  color: var(--text); background: transparent; border: 1px solid var(--line);
+}
+button[aria-pressed="true"] { background: var(--text); color: var(--surface); border-color: var(--text) }
+:focus-visible { outline: 2px solid var(--ours); outline-offset: 2px }
+.bars { list-style: none; margin: 0; padding: 0 }
+.bar { display: grid; grid-template-columns: 250px 1fr; gap: 12px; align-items: center; min-height: 32px; font-size: 14px }
+.track { display: flex; align-items: center; gap: 8px; padding-right: 64px; border-left: 1px solid var(--line) }
+.fill { height: 16px; min-width: 2px; flex: none; border-radius: 0 4px 4px 0; background: var(--ours) }
+.llama .fill { background: var(--llama) }
+.value { color: var(--text); text-decoration: none; white-space: nowrap; font-variant-numeric: tabular-nums }
+.value:hover { text-decoration: underline }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; margin-top: 16px }
+.card .bar { grid-template-columns: 84px 1fr; min-height: 24px; font-size: 13px }
+.card .fill { height: 12px }
+#plot { width: 100%; margin-top: 12px }
+#plot svg { display: block; width: 100%; overflow: visible }
+#plot text { font-size: 13px; fill: var(--quiet) }
+#plot .label { fill: var(--text) }
+#plot .grid { stroke: var(--line) }
+#plot .path { fill: none; stroke: var(--ours); stroke-width: 2 }
+#plot circle { stroke: var(--surface); stroke-width: 2; fill: var(--ours) }
+#plot circle.mode { fill: var(--mode) }
+.key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; background: var(--ours) }
+.entry { white-space: nowrap; margin-right: 12px }
+.key.second { background: var(--mode) }
+.scroll { overflow-x: auto }
+table { border-collapse: collapse; font-size: 14px; margin: 8px 0 }
+th, td { text-align: left; padding: 6px 16px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap }
+summary { cursor: pointer; font-size: 14px }
+#tip {
+  position: fixed; pointer-events: none; z-index: 1; max-width: 240px; padding: 6px 10px;
+  border-radius: 6px; background: var(--text); color: var(--surface); font-size: 13px;
+}
+footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--quiet); font-size: 14px }
+@media (max-width: 600px) {
+  .panel .bar { grid-template-columns: 1fr; gap: 0; padding: 4px 0 }
+}
+</style>
+</head>
+<body>
+<main>
+<h1>A 27B language model on a laptop GPU, step by step</h1>
+<p>This inference engine runs Qwen3.8-27B on a single {{GPU}} with 24 GB, natively on Windows. Its CUDA kernels were written for this project, without a kernel library. Every optimization was measured and explained.</p>
+<p><a href="{{GITHUB}}">Code and guides on GitHub</a></p>
+
+<ul class="facts">
+<li><strong>{{SPEED}}</strong><span>tokens per second when writing</span></li>
+<li><strong>{{FASTER}}×</strong><span>as fast as the first version, which wrote {{FIRST_SPEED}}</span></li>
+<li><strong>{{SHARE}}</strong><span>of llama.cpp's writing speed with the same weights</span></li>
+<li><strong>{{JOULES}} J</strong><span>per token, the first version needed {{FIRST_JOULES}}</span></li>
+</ul>
+
+<h2>What each step achieved</h2>
+<p>To write one token, the engine must read all weights from the GPU's memory once. The memory therefore sets a limit for the speed. The engine now uses {{BANDWIDTH}} of what the memory can deliver.</p>
+<p class="note">Select a name to read how the step works, or a number to see its result file.</p>
+<div class="choice" role="group" aria-label="What the chart shows">{{BUTTONS}}</div>
+{{VERSIONS}}
+
+<h2>Compared with llama.cpp</h2>
+<p>llama.cpp is a widely used and much more general engine. With a short prompt, it writes {{LLAMA_SPEED}} tokens per second with the same weights on the same laptop. This engine reaches {{SHARE}} of that. It is much slower when reading a prompt: with 4,096 tokens, it reaches {{PROMPT_SHARE}}.</p>
+<div class="cards">
+{{COMPARISON}}
+</div>
+
+<h2>Speed and energy</h2>
+<p>A GPU at full speed is not economical. If its clock is limited to 1,800 MHz, the engine keeps about {{ECO_SPEED}} of its speed and needs about {{ECO_JOULES}} of the energy per token. <a href="{{GITHUB}}/blob/main/docs/steps/23-energy-study.md">How this was measured</a></p>
+<p class="note"><span class="entry"><span class="key"></span>Turbo mode with a limit for the GPU clock</span> <span class="entry"><span class="key second"></span>Performance mode</span><br>Joules per generated token, by speed. Lower and further right is better. The axes do not start at 0.</p>
+<div id="plot"></div>
+<details><summary>Show the numbers as a table</summary>
+<div class="scroll"><table><thead><tr><th>Setting</th><th>Tokens per second</th><th>Joules per token</th><th>Power</th></tr></thead><tbody>{{ENERGY_ROWS}}</tbody></table></div>
+</details>
+
+<h2>How to read these numbers</h2>
+<p>Hardware: {{GPU}} with 24 GB, power supply connected, the laptop's Turbo mode. Model: Qwen3.8-27B with INT4 weights. The engine calculates in FP32 when it writes, and rounds the inputs of the matrices to INT8 when it reads a prompt.</p>
+<p>The step chart and the energy chart use 128 prompt tokens and 256 generated tokens. All values are medians of at least five runs. Only the energy of the GPU is counted, not of the whole laptop. The newest result of the engine is from {{DATE}}.</p>
+
+<footer>Built with an AI coding assistant. All numbers come from the <a href="{{GITHUB}}/tree/main/results">result files</a> in the repository.</footer>
+</main>
+<div id="tip" role="status" hidden></div>
+<script>
+const points = {{ENERGY_DATA}};
+
+for (const button of document.querySelectorAll("button[data-panel]")) {
+  button.addEventListener("click", () => {
+    for (const other of document.querySelectorAll("button[data-panel]")) {
+      const chosen = other === button;
+      other.setAttribute("aria-pressed", chosen);
+      document.getElementById(other.dataset.panel).hidden = !chosen;
+    }
+  });
+}
+
+const tip = document.getElementById("tip");
+function showTip(event) {
+  const mark = event.target.closest("[data-tip]");
+  if (!mark) { tip.hidden = true; return; }
+  tip.textContent = mark.dataset.tip;
+  tip.hidden = false;
+  const at = mark.getBoundingClientRect();
+  const left = Math.min(at.left, innerWidth - tip.offsetWidth - 8);
+  const above = at.top - tip.offsetHeight - 6;
+  tip.style.left = `${Math.max(left, 8)}px`;
+  tip.style.top = `${above > 0 ? above : at.bottom + 6}px`;
+}
+document.addEventListener("pointerover", showTip);
+document.addEventListener("focusin", showTip);
+document.addEventListener("focusout", () => { tip.hidden = true; });
+addEventListener("scroll", () => { tip.hidden = true; }, { passive: true });
+
+// Drawn for the width of the screen, so that the text stays readable on a phone.
+function draw() {
+  const plot = document.getElementById("plot");
+  const width = plot.clientWidth, height = 340, left = 40, right = width - 12, top = 16, bottom = 290;
+  const x = (speed) => left + (right - left) * (speed - 15) / 30;
+  const y = (joules) => bottom - (bottom - top) * (joules - 3.2) / 1.4;
+  const parts = [];
+  for (let i = 0; i <= 7; i++) {
+    const joules = 3.2 + i * 0.2;
+    parts.push(`<line class="grid" x1="${left}" x2="${right}" y1="${y(joules)}" y2="${y(joules)}"/>`);
+    parts.push(`<text x="${left - 8}" y="${y(joules) + 4}" text-anchor="end">${joules.toFixed(1)}</text>`);
+  }
+  for (let speed = 15; speed <= 45; speed += width < 500 ? 10 : 5) {
+    parts.push(`<text x="${x(speed)}" y="${bottom + 20}" text-anchor="middle">${speed}</text>`);
+  }
+  parts.push(`<text x="${(left + right) / 2}" y="${bottom + 42}" text-anchor="middle">Generated tokens per second</text>`);
+  const line = points.filter((p) => !p.mode).map((p) => `${x(p.speed)},${y(p.joules)}`).join(" ");
+  parts.push(`<polyline class="path" points="${line}"/>`);
+  const labels = {
+    "Turbo mode": ["No limit", 0, -14, "middle"], "Performance mode": ["Performance", -12, 4, "end"],
+    "At most 1,800 MHz": ["1,800 MHz", 8, 20, "start"], "At most 700 MHz": ["700 MHz", 12, 4, "start"],
+  };
+  for (const p of points) {
+    const text = `${p.name}: ${p.speed.toFixed(1)} tokens per second, ${p.joules.toFixed(2)} J per token, ${p.watts} W`;
+    parts.push(`<circle class="${p.mode ? "mode" : ""}" cx="${x(p.speed)}" cy="${y(p.joules)}" r="6" tabindex="0" role="img" aria-label="${text}" data-tip="${text}"/>`);
+    if (labels[p.name]) {
+      const [name, dx, dy, anchor] = labels[p.name];
+      parts.push(`<text class="label" x="${x(p.speed) + dx}" y="${y(p.joules) + dy}" text-anchor="${anchor}">${name}</text>`);
+    }
+  }
+  plot.innerHTML = `<svg viewBox="0 0 ${width} ${height}" height="${height}">${parts.join("")}</svg>`;
+}
+draw();
+addEventListener("resize", draw);
+</script>
+</body>
+</html>
