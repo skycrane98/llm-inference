@@ -99,7 +99,3 @@ You need Windows 11 and an NVIDIA GPU of the RTX 50 series. The 27B needs 24 GB 
 - Text only: no images, no tool calls
 - Reading a prompt is much slower than in llama.cpp
 - Tested on a single laptop
-
-## About
-
-Built with an AI coding assistant.
