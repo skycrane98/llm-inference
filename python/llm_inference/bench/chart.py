@@ -8,6 +8,8 @@ from html import escape
 
 from llm_inference.bench.results import EngineResult
 
+OFFICIAL_MODE = "Turbo"  # of the laptop, for all results that can be compared
+
 LABEL_WIDTH = 220
 PLOT_WIDTH = 440
 VALUE_WIDTH = 60
@@ -36,10 +38,12 @@ STYLE = """
 def newest_per_step(results: Sequence[EngineResult]) -> list[EngineResult]:
     """Keep the newest result of each step, engine version and weight format.
 
-    `results` are oldest first.
+    `results` are oldest first. If some were made in the official power mode, all others are left
+    out: a slower mode or a limited GPU clock would make a step look slower than it is.
     """
+    official = [result for result in results if result.machine.power_mode == OFFICIAL_MODE]
     newest: dict[tuple[str, str, str | None, str], EngineResult] = {}
-    for result in results:
+    for result in official or results:
         work = result.workload
         key = (result.origin.task, work.backend, work.kernel_variant, work.weight_format)
         newest[key] = result
