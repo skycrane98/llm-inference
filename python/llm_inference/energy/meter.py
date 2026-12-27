@@ -25,6 +25,8 @@ class EnergyMeter:
     def __init__(self, gpu: Gpu | None = None, idle_watts: float | None = None) -> None:
         self.gpu = gpu
         self.idle_watts = idle_watts
+        # Not every GPU has the counter.
+        self.has_energy = gpu is not None and gpu.energy_joules() is not None
 
     def start(self) -> "Measurement":
         return Measurement(self)
@@ -57,7 +59,8 @@ class Measurement:
         (start, joules_before), (end, joules_after) = self._last, self._read()
         self._last = end, joules_after
         seconds = end - start
-        if joules_before is None or joules_after is None:
+        # The counter only grows, except if the driver was started again.
+        if joules_before is None or joules_after is None or joules_after < joules_before:
             return Phase(seconds)
         joules = joules_after - joules_before
         if self._meter.idle_watts is None:

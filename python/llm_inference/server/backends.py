@@ -59,9 +59,9 @@ def load_chat(backend: str, model: str, max_context: int) -> Chat:
     if not model_dir.is_dir():
         raise SystemExit(f"{model_dir} does not exist")
     gpu = open_gpu()
-    if gpu is None:
-        print("NVIDIA's driver library NVML is not available: replies will not show their energy.")
     meter = EnergyMeter(gpu, measure_idle_watts(gpu) if gpu else None)
+    if not meter.has_energy:
+        print("The GPU's energy counter is not available: replies will not show their energy.")
     if backend == "cuda":
         from llm_inference.cuda import CudaEngine
 

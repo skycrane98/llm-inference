@@ -3,7 +3,7 @@
 import secrets
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, Protocol
 
@@ -48,7 +48,7 @@ class Job:
     sampling: SamplingParams
     stop: list[str]
     reasoning: bool  # the reply starts with reasoning
-    arrived: float = field(default_factory=perf_counter)
+    arrived: float  # the time of perf_counter
 
 
 @dataclass(frozen=True)
@@ -82,6 +82,7 @@ class Chat:
 
     def prepare(self, request: ChatRequest) -> Job:
         """Raises ApiError if the request cannot be answered."""
+        arrived = perf_counter()
         if request.model != self.model:
             message = f"the model '{request.model}' does not exist, this server has '{self.model}'"
             raise ApiError(message, status=404, param="model", code="model_not_found")
@@ -113,6 +114,7 @@ class Chat:
             stop=request.stop_texts,
             # The template has already opened the reasoning, or opened and closed it.
             reasoning=text.rstrip().endswith("<think>"),
+            arrived=arrived,
         )
 
     def run(

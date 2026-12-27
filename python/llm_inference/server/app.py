@@ -262,7 +262,7 @@ def create_app(chat: Chat, allowed_hosts: list[str]) -> FastAPI:
 
     @app.get("/metrics")
     async def metrics() -> Response:
-        text = chat.metrics.text(chat.meter.gpu, chat.meter.idle_watts)
+        text = chat.metrics.text(chat.meter)
         return PlainTextResponse(text, media_type=CONTENT_TYPE)
 
     @app.post("/v1/chat/completions")

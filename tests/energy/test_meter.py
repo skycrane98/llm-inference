@@ -91,11 +91,20 @@ def test_a_counter_that_fails_in_the_middle(gpu):
     assert usage.generation == Phase(3, None, None)
 
 
+def test_a_counter_that_goes_backwards_is_not_used(gpu):
+    """For example, because the driver was started again."""
+    measurement = EnergyMeter(gpu, idle_watts=10).start()
+    gpu.work(2, 100)
+    gpu.joules = 5
+    assert measurement.stop().prompt == Phase(2, None, None)
+
+
 def test_the_idle_power_is_the_lowest_reading(monkeypatch):
     gpu = FakeGpu()
     gpu.watts = [30.0, None, 8.0, 9.0]
-    monkeypatch.setattr(gpu_module.time, "sleep", lambda _: None)
-    assert measure_idle_watts(gpu, seconds=0.01) == 8.0
+    monkeypatch.setattr(gpu_module.time, "monotonic", lambda: gpu.now)
+    monkeypatch.setattr(gpu_module.time, "sleep", lambda seconds: gpu.work(seconds, 0))
+    assert measure_idle_watts(gpu, seconds=0.5) == 8.0
     gpu.watts = [None]
     assert measure_idle_watts(gpu, seconds=0) is None
 

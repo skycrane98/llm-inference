@@ -106,6 +106,18 @@ def test_without_nvml_everything_else_works():
     assert not [name for name in metrics if "joules" in name or "gpu" in name]
 
 
+def test_a_gpu_without_a_counter_shows_no_energy():
+    """0 joules would be wrong. Everything else about the GPU is still there."""
+    gpu = FakeGpu()
+    gpu.energy_joules = lambda: None
+    with serve(chat(meter=EnergyMeter(gpu, idle_watts=8.0))) as port:
+        reply = client(port).chat.completions.create(model="fake", messages=HI)
+        metrics = read_metrics(port)
+    assert not hasattr(reply, "energy")
+    assert not [name for name in metrics if "joules" in name]
+    assert metrics["llm_gpu_power_watts"] == 20.5
+
+
 def test_metrics_before_and_after_a_request(port):
     before = read_metrics(port)
     assert before['llm_requests_total{outcome="length"}'] == 0
@@ -156,7 +168,7 @@ def test_the_limits_of_a_histogram_add_up():
     usage = Usage(Phase(1.0), Phase(1.0))
     for seconds in (0.1, 0.2, 4.0, 1000.0):
         metrics.add("stop", 1, 1, usage, seconds, seconds)
-    values = parse(metrics.text(None, None))
+    values = parse(metrics.text(EnergyMeter()))
     name = "llm_time_to_first_token_seconds"
     limits = {"0.1": 1, "0.25": 2, "2.5": 2, "5": 3, "300": 3, "+Inf": 4}
     assert {limit: values[f'{name}_bucket{{le="{limit}"}}'] for limit in limits} == limits
@@ -167,8 +179,9 @@ def test_no_reading_of_the_counter_for_the_page():
     """Reading it while the GPU is idle would make it wrong."""
     gpu = FakeGpu()
     with serve(chat(meter=EnergyMeter(gpu, idle_watts=0.0))) as port:
+        before = gpu.joules
         read_metrics(port)
-    assert gpu.joules == 0
+    assert gpu.joules == before
 
 
 def test_the_example_shows_the_energy(port, monkeypatch, capsys):

@@ -6,8 +6,7 @@ https://prometheus.io/docs/instrumenting/exposition_formats/
 import threading
 from collections.abc import Mapping
 
-from llm_inference.energy.gpu import Gpu
-from llm_inference.energy.meter import Phase, Usage
+from llm_inference.energy.meter import EnergyMeter, Phase, Usage
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 OUTCOMES = ("stop", "length", "cancelled", "error")
@@ -79,8 +78,9 @@ class Metrics:
         if tokens and phase.seconds:
             self._last_speed[name] = tokens / phase.seconds
 
-    def text(self, gpu: Gpu | None, idle_watts: float | None) -> str:
+    def text(self, meter: EnergyMeter) -> str:
         """Without a GPU, everything about energy and the GPU is left out: 0 would be wrong."""
+        gpu, idle_watts = meter.gpu, meter.idle_watts
         lines: list[str] = []
 
         def family(name: str, kind: str, explanation: str, content: list[str]) -> None:
@@ -101,7 +101,7 @@ class Metrics:
             numbers("llm_tokens_total", "counter", text, "phase", self._tokens)
             text = "Time that the engine worked."
             numbers("llm_seconds_total", "counter", text, "phase", self._seconds)
-            text = "Speed of the last request."
+            text = "Speed of each phase when it last ran."
             numbers("llm_last_tokens_per_second", "gauge", text, "phase", self._last_speed)
             name = "llm_time_to_first_token_seconds"
             text = "From the arrival of a request to its first token, with waiting."
@@ -109,15 +109,16 @@ class Metrics:
             name = "llm_request_seconds"
             text = "From the arrival of a request to its end, with waiting."
             family(name, "histogram", text, self._duration.lines(name))
-            if gpu is None:
-                return "\n".join(lines) + "\n"
-            text = "Energy that the GPU used during requests."
-            numbers("llm_energy_joules_total", "counter", text, "phase", self._joules)
-            if idle_watts is not None:
+            if meter.has_energy:
+                text = "Energy that the GPU used during requests."
+                numbers("llm_energy_joules_total", "counter", text, "phase", self._joules)
+            if meter.has_energy and idle_watts is not None:
                 name = "llm_above_idle_energy_joules_total"
                 text = "The same without the energy that an idle GPU would have used."
                 numbers(name, "counter", text, "phase", self._above_idle_joules)
 
+        if gpu is None:
+            return "\n".join(lines) + "\n"
         gauge(
             "llm_gpu_idle_power_watts", "Power of the idle GPU, measured at the start.", idle_watts
         )

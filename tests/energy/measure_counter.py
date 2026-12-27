@@ -25,7 +25,8 @@ from llm_inference.energy.gpu import NvmlGpu, measure_idle_watts
 from llm_inference.energy.meter import EnergyMeter
 from llm_inference.reference.golden import MODEL
 
-SENSOR_DELAY = 0.45  # seconds. With this value, both methods agree best for long requests.
+# Seconds. Chosen in a trial with values from 0 to 0.55: with this one, both methods agreed best.
+SENSOR_DELAY = 0.45
 # Prompt tokens and generated tokens.
 REQUESTS = [(30, 20)] * 3 + [(100, 60)] * 3 + [(100, 150)] * 3 + [(4096, 30)] * 2 + [(100, 400)]
 

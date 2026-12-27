@@ -27,7 +27,7 @@ An idle GPU also uses power, here 8 W. In 5 seconds, that is 40 joules that woul
 | What it returns | All joules since the driver started | Watts at this moment |
 | How to use it | Read it before and after, and subtract | Read it often, and multiply with the time |
 | Changes every | 0.1 s | About 0.5 s |
-| Delay | Small | About 0.45 s |
+| Delay | Small | About 0.45 s, see [Results](#results) |
 
 We compared both. That showed two surprises:
 
@@ -49,11 +49,13 @@ So each method is good where the other one is bad. We use the counter for reques
 
 The counter changes every 0.1 seconds. At 170 W, this is a step of 17 joules. So a measurement can be wrong by about one step. For 100 joules (0.6 seconds) that is 17%, and for 850 joules (5 seconds) it is 2%.
 
-**Rule: trust the energy of requests that take at least 1.5 seconds. Expect an error of up to 10%.** Shorter ones, and short phases such as the prompt in 0.2 seconds, are only a rough estimate. Sums over many requests have a smaller error, because the errors go in both directions.
+**Rule: trust the energy of requests that take at least 1.5 seconds. For them, the two methods differ by up to 10%.** Shorter ones, and short phases such as the prompt in 0.2 seconds, are only a rough estimate. In a sum over many requests, the error of the 0.1-second steps becomes smaller, because it goes in both directions.
+
+This comparison cannot find an error that both sensors share. For that, we would need a separate power meter.
 
 ## Code walkthrough
 
-**1. [`gpu.py`](../../python/llm_inference/energy/gpu.py)** reads the sensors through NVML, the library of NVIDIA's driver. If NVML or one sensor is missing, it returns `None` instead of an error. `measure_idle_watts` runs before the model is loaded. A loaded model does not change the idle power.
+**1. [`gpu.py`](../../python/llm_inference/energy/gpu.py)** reads the sensors through NVML, the library of NVIDIA's driver. If NVML or one sensor is missing, it returns `None` instead of an error. `measure_idle_watts` runs before the model is loaded. A loaded model hardly changes the idle power: in a trial, the sensor showed 8 W before loading, and 8 to 9 W from 6 seconds after it.
 
 **2. [`meter.py`](../../python/llm_inference/energy/meter.py)** reads the clock and the counter three times: at the start, when the prompt is done, and at the end. The differences are the two phases. It never reads the counter between requests, because of the first surprise.
 
@@ -99,7 +101,7 @@ OpenAI's API does not have this field, and its official client accepts it. While
 uv run pytest tests/server tests/energy -m "not gpu"
 ```
 
-Expected: `96 passed` in about 20 seconds.
+Expected: `98 passed` in about 20 seconds.
 
 ### 2. Compare `/metrics` before and after a request
 
@@ -147,8 +149,8 @@ Expected: the tables below after about a minute.
 
 | If you see | Do this |
 |---|---|
-| `NVML is not available` when the server starts | The NVIDIA driver is missing or too old. Everything except the energy works |
-| `llm_gpu_idle_power_watts` far above 8 | The GPU was busy when the server started. It needs about 6 seconds to calm down. Start the server again |
+| `The GPU's energy counter is not available` when the server starts | The NVIDIA driver is missing, or the GPU has no such counter. Everything except the energy works |
+| `llm_gpu_idle_power_watts` far above 8 | The GPU was busy when the server started. After work, ours needed about 6 seconds to get back to 8 W. Start the server again |
 
 ## Results
 
@@ -169,7 +171,10 @@ From `tests/energy/measure_counter.py` with the 27B, each line is one request:
 | 4,096 | 30 | 5.93 | 1,027 J | 980 J | +4.8% |
 | 100 | 400 | 9.78 | 1,664 J | 1,668 J | −0.2% |
 
+- The counter changes every 100 ms.
 - From 1.6 seconds on, the difference is at most 6.3%. In an earlier trial with a similar script it was at most 9%.
+- All requests from 1.6 seconds on together: 6,449 J by the counter, 6,298 J by the sensor. That is 2.4% more, so there may be a small constant difference between the methods.
+- The sensor is late, so the script compares a request with the sensor's values 0.45 seconds later. We chose this delay in the earlier trial, because the methods agreed best with it. So the difference looks a little smaller than with a delay from another source.
 - For the three short requests, the difference is up to 45%. This is mostly the slow sensor: the counter gives 106 to 114 joules each time, the sensor 77 to 105.
 - By the counter, the GPU uses 163 to 174 W in every request, short or long.
 
@@ -186,7 +191,7 @@ In the [benchmark of step 20](../../results/20-cuda-Qwen3.8-27B-INT4-int4-128-20
 ## What we learned
 
 - **Measuring can change the result.** Our first test read the counter 50 times per second. It showed 160 W for an idle GPU. Only the comparison with a second sensor made us suspicious.
-- **Even a "current" value can be old.** The driver has a reading named "instant power". It shows a new value only about every half second, and about 0.45 seconds late.
+- **Even a "current" value can be old.** The driver has a reading named "instant power". It shows a new value only about every half second, and it is late too.
 - **Almost all energy is for real work.** The idle power is only about 5% of a request. So a faster engine at the same power also saves energy: each token needs less time at 170 W.
 
 ## Check your understanding
