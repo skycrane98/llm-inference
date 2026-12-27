@@ -12,7 +12,7 @@
 namespace llm {
 namespace {
 
-// Tokens at once. On the 27B, 256 are 2% slower. The arrays below need 163 MiB for 512.
+// Tokens at once. On the 27B, 256 are 2% slower. The arrays below need 175 MiB for 512.
 constexpr std::size_t kMaxBatch = 512;
 constexpr std::size_t kChunk = 64;  // tokens at once in state_chunks
 constexpr std::size_t kGroup = 32;  // inputs that share one scale, see round_inputs

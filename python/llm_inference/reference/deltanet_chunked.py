@@ -40,9 +40,11 @@ def chunk_matrices(
     `query` and `key` are [heads, tokens, key_dim], `beta` and `decay_log` are [heads, tokens].
     """
     tokens = key.shape[1]
-    # As logarithms, a quotient of two tiny products is still exact.
-    faded_log = decay_log.cumsum(dim=1)
-    faded = (faded_log[:, :, None] - faded_log[:, None, :]).tril().exp()  # D(t) / D(i)
+    # D(t) / D(i) is the product of the decays after i, up to t. Adding up only their logarithms is
+    # exact. The difference of two sums from the start of the chunk is not: after some tokens that
+    # forget very fast, both sums are large, and the last digits of the slow decays are lost.
+    after = decay_log[:, :, None].expand(-1, -1, tokens).tril(-1)
+    faded = after.cumsum(dim=1).exp().tril()
     a = (faded * (key @ key.mT)).tril(-1)
     r = (faded * (query @ key.mT)).tril()
 
@@ -51,7 +53,7 @@ def chunk_matrices(
         row = -(a[:, t : t + 1, :t] @ w[:, :t])[:, 0]
         row[:, t] = 1
         w[:, t] = row * beta[:, t, None]
-    return w, r, faded_log.exp()
+    return w, r, decay_log.cumsum(dim=1).exp()
 
 
 def update_and_read_chunks(
@@ -76,7 +78,9 @@ def update_and_read_chunks(
         remainder = v - faded[:, :, None] * (k @ memory)
         correction = w @ remainder
         found.append(faded[:, :, None] * (q @ memory) + r @ correction)
-        to_the_end = (d.sum(dim=1, keepdim=True) - d.cumsum(dim=1)).exp()
+        after = d.roll(-1, dims=1)  # the decays after each token, up to the end
+        after[:, -1] = 0
+        to_the_end = after.flip(1).cumsum(dim=1).flip(1).exp()
         memory *= faded[:, -1, None, None]
         memory += (k * to_the_end[:, :, None]).mT @ correction
     return torch.cat(found, dim=1)

@@ -42,6 +42,22 @@ def test_chunks_equal_one_token_after_the_other(tokens, speed):
     torch.testing.assert_close(memory, expected_memory, rtol=0, atol=1e-12)
 
 
+def test_slow_forgetting_after_very_fast_forgetting():
+    """In FP32. Subtracting two long sums of logarithms would lose the digits of the slow ones."""
+    inputs = random_inputs(64, 0.0)
+    inputs["decay_log"][:, :32], inputs["decay_log"][:, 32:] = -1000, -0.0013
+    start = torch.ones(HEADS, KEY_DIM, VALUE_DIM, dtype=torch.float64)
+    expected_memory, memory = start.clone(), start.float()
+    expected = []
+    for t in range(64):
+        now = {name: tensor[:, t] for name, tensor in inputs.items()}
+        now["decay"] = now.pop("decay_log").exp()
+        expected.append(update_and_read(expected_memory, **now))
+    found = update_and_read_chunks(memory, **{name: x.float() for name, x in inputs.items()})
+    torch.testing.assert_close(found.double(), torch.stack(expected, dim=1), rtol=0, atol=1e-6)
+    torch.testing.assert_close(memory.double(), expected_memory, rtol=0, atol=2e-6)
+
+
 @pytest.mark.parametrize("tokens", [64, 150])
 def test_chunks_equal_hugging_face(tokens):
     inputs = {name: tensor.float() for name, tensor in random_inputs(tokens, 0.1).items()}

@@ -248,18 +248,25 @@ def test_state_steps(heads, key_heads, key_dim, value_dim, tokens):
     ("heads", "key_heads", "key_dim", "value_dim"),
     [(48, 16, 128, 128), (2, 2, 32, 32), (6, 2, 64, 96), (3, 1, 96, 160)],
 )
-# How fast the table fades: hardly at all, normally, and almost completely with every token.
-@pytest.mark.parametrize("speed", [-8.0, 0.0, 6.0])
+# How fast the table fades: hardly at all, normally, and almost completely with every token. "mixed"
+# has some tokens that forget everything, and then tokens that forget almost nothing.
+@pytest.mark.parametrize("speed", [-8.0, 0.0, 6.0, "mixed"])
 def test_state_chunks(heads, key_heads, key_dim, value_dim, tokens, speed):
     """Equals state_steps, which goes through the tokens one after the other."""
     keys, values = key_heads * key_dim, heads * value_dim
     channels = 2 * keys + values
     active = random(tokens, channels, seed=1)
     active[:, : 2 * keys] *= 0.001  # short enough that l2_eps matters
+    projected = random(tokens, channels + values + 2 * heads, seed=2)
+    if speed == "mixed":
+        a = projected[:, channels + values : channels + values + heads]
+        a[torch.arange(tokens) % 64 < 32] = 1000
+        a[torch.arange(tokens) % 64 >= 32] = -7
+        speed = 0.0
     inputs = {
         "memory": random(heads, key_dim, value_dim),
         "active": active,
-        "projected": random(tokens, channels + values + 2 * heads, seed=2),
+        "projected": projected,
         "a_log": (random(heads, seed=3) * 0.1 + speed).bfloat16(),
         "dt_bias": random(heads, seed=4).bfloat16(),
         "norm_weight": random(value_dim, seed=5).bfloat16(),
@@ -271,7 +278,9 @@ def test_state_chunks(heads, key_heads, key_dim, value_dim, tokens, speed):
     result, _ = run_kernel("state_chunks", "simple", inputs | {"matrices": matrices}, numbers)
     for name in ("memory", "out"):
         assert not result[name].isnan().any()
-        assert relative_error(result[name], expected[name]) <= LIMIT, name
+        error = relative_error(result[name], expected[name])
+        print(f"\n{name}: error {error:.7f}, limit {LIMIT}", end="")
+        assert error <= LIMIT, name
 
 
 # The tiles have versions for 4, 6 and 8 query heads per key/value head. Numbers in between are

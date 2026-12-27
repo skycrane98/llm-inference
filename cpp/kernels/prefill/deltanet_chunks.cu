@@ -71,7 +71,7 @@ __global__ void chunk_matrices_kernel(const float* active, const float* projecte
                                       float l2_eps) {
     __shared__ __align__(16) float slice[kSlice][kRows];
     __shared__ __align__(16) float a[kChunk][kChunk];
-    __shared__ float length[kRows], decay_log[kChunk], faded_log[kChunk], beta[kChunk];
+    __shared__ float length[kRows], decay_log[kChunk], beta[kChunk];
 
     const std::size_t head = blockIdx.x % n.heads, first_token = blockIdx.x / n.heads * kChunk;
     const std::size_t key_start = head / n.sharing * n.key_dim;
@@ -104,20 +104,19 @@ __global__ void chunk_matrices_kernel(const float* active, const float* projecte
         }
     }
     __syncthreads();
-    float sum_log = 0, end_log = 0;
+    // D(t) / D(i) is the product of the decays after i, up to t. Only their logarithms are added
+    // up, here and below. The difference of two sums from the start of the chunk would be simpler.
+    // But after some tokens that forget very fast, both sums are large, and the last digits of the
+    // slow decays are lost.
+    float until_log = 0, after_log = 0;
     for (int i = 0; i < kChunk; ++i) {
-        end_log += decay_log[i];
-        if (i == t) {
-            sum_log = end_log;
-        }
+        (i <= t ? until_log : after_log) += decay_log[i];
     }
     if (is_key) {
-        faded_log[t] = sum_log;
-        to.end_scale[t] = length[thread] * expf(end_log - sum_log);
-        to.faded_end[t] = expf(end_log);
+        to.end_scale[t] = length[thread] * expf(after_log);
+        to.faded_end[t] = expf(until_log + after_log);
     }
-    to.scale[thread] = length[thread] * expf(sum_log);
-    __syncthreads();
+    to.scale[thread] = length[thread] * expf(until_log);
 
     // key(t) @ key(i) and query(t) @ key(i): 8 rows and 8 keys per thread.
     const int row_part = thread / 8 * 8, key_part = thread % 8 * 8;
@@ -147,12 +146,21 @@ __global__ void chunk_matrices_kernel(const float* active, const float* projecte
         }
         __syncthreads();
     }
+    const int first_row = row_part % kChunk;
 #pragma unroll
-    for (int r = 0; r < 8; ++r) {
+    for (int k = 0; k < 8; ++k) {
+        const int i = key_part + k;
+        float between_log = 0;
+        for (int j = i + 1; j < first_row; ++j) {
+            between_log += decay_log[j];
+        }
 #pragma unroll
-        for (int k = 0; k < 8; ++k) {
-            const int row = (row_part + r) % kChunk, i = key_part + k;
-            const float faded = i <= row ? sums[r][k] * expf(faded_log[row] - faded_log[i]) : 0.0f;
+        for (int r = 0; r < 8; ++r) {
+            const int row = first_row + r;
+            if (row > i) {
+                between_log += decay_log[row];
+            }
+            const float faded = i <= row ? sums[r][k] * expf(between_log) : 0.0f;
             if (row_part < kChunk) {
                 a[row][i] = faded;
             } else {
