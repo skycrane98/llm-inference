@@ -5,11 +5,13 @@ description = "A local LLM inference engine, built step by step from PyTorch to 
 requires-python = "==3.12.*"
 license = "Apache-2.0"
 dependencies = [
+    "fastapi>=0.168.5,<0.169",
     "jinja2>=3.1.6,<4", # older versions have known sandbox escapes
     "numpy>=2.5",
     "nvidia-ml-py>=13,<14", # GPU clocks, power, temperature and energy
     "safetensors>=0.8,<0.9",
     "tokenizers>=0.23.1,<0.24", # transformers 5.27 does not accept newer versions
+    "uvicorn>=0.58,<0.59",
 ]
 
 # PyTorch comes in two versions. "uv run" installs the CUDA one by default. CI has no GPU and asks
@@ -20,6 +22,7 @@ cpu = ["torch==2.16.0"]
 dev = [
     "clang-format==23.1.8", # exact: other versions format differently
     "nanobind>=3.1,<4",
+    "openai>=3.76,<4", # the official client, for tests of the server
     "pytest>=9.2",
     "ruff==0.17.8",
     "transformers==5.27.1", # only the reference in tests: other versions may change the layers
