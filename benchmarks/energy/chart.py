@@ -3,7 +3,9 @@
 uv run python benchmarks/energy/chart.py
 """
 
+import argparse
 import re
+import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +14,8 @@ from llm_inference.bench.results import EngineResult, EngineRun, Summary, load_a
 
 REPO = Path(__file__).resolve().parents[2]
 CHART = REPO / "docs" / "steps" / "23-energy.svg"
+
+OTHER_MODES = ("Performance", "Silent")
 
 WIDTH, HEIGHT = 720, 460
 LEFT, RIGHT, TOP, BOTTOM = 64, 696, 96, 408  # of the area with the points
@@ -67,11 +71,25 @@ class Point:
     watts: float
 
 
-def read_points() -> dict[str, Point]:
+def read_points(folder: Path) -> dict[str, Point]:
     groups: dict[str, list[EngineResult]] = defaultdict(list)
-    for result in load_all(REPO / "results"):
-        if result.origin.task == "23" and isinstance(result, EngineResult):
-            groups[result.machine.power_mode.removeprefix("Turbo, GPU ")].append(result)
+    kinds = set()
+    for result in load_all(folder):
+        if result.origin.task != "23" or not isinstance(result, EngineResult):
+            continue
+        work = result.workload
+        kinds.add((result.machine.gpu, work.model, work.prompt_tokens, work.generated_tokens))
+        name = result.machine.power_mode
+        if re.fullmatch(r"Turbo, GPU at most \d+ MHz", name):
+            name = name.removeprefix("Turbo, GPU ")
+        elif name not in ("Turbo", *OTHER_MODES):
+            print(f"Left out: {name}")
+            continue
+        groups[name].append(result)
+    if len(kinds) != 1:
+        sys.exit(f"The results must have the same GPU, model and lengths, but there are: {kinds}")
+    if "Turbo" not in groups:
+        sys.exit("There is no result in Turbo mode without a limit.")
     return {name: _combine(name, results) for name, results in groups.items()}
 
 
@@ -179,14 +197,18 @@ def draw(clocks: list[Point], modes: list[Point]) -> str:
 
 
 def main() -> None:
-    points = read_points()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--results", type=Path, default=REPO / "results")
+    parser.add_argument("--output", type=Path, default=CHART)
+    args = parser.parse_args()
+    points = read_points(args.results)
     full = points["Turbo"]
     limited = [p for p in points.values() if p.limit is not None]
     clocks = [full, *sorted(limited, key=lambda p: -p.limit)]
-    modes = [points[name] for name in ("Performance", "Silent")]
+    modes = [points[name] for name in OTHER_MODES if name in points]
     print_table([*clocks, *modes], full)
-    CHART.write_text(draw(clocks, modes), encoding="utf-8", newline="\n")
-    print(f"\nChart: {CHART.name}")
+    args.output.write_text(draw(clocks, modes), encoding="utf-8", newline="\n")
+    print(f"\nChart: {args.output.name}")
 
 
 if __name__ == "__main__":

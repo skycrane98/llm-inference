@@ -35,6 +35,14 @@ def test_only_the_newest_result_of_a_step_is_drawn():
     assert newest_per_step([RESULT, step_12, newer]) == [newer, step_12]
 
 
+@pytest.mark.parametrize("mode", ["Silent", "Turbo, GPU at most 900 MHz"])
+def test_results_in_other_power_modes_are_left_out(mode):
+    official = replace(RESULT, machine=replace(RESULT.machine, power_mode="Turbo"))
+    slower = replace(RESULT, machine=replace(RESULT.machine, power_mode=mode))
+    assert newest_per_step([official, slower]) == [official]
+    assert newest_per_step([slower]) == [slower]  # better than no chart
+
+
 def test_weight_formats_of_one_step_are_all_drawn():
     bf16 = with_step(RESULT, "07", weight_format="bf16")
     int4 = with_step(RESULT, "07", weight_format="int4")

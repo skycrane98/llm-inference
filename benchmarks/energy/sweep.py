@@ -5,8 +5,9 @@
 Changing the limit needs a terminal with administrator rights. The script only lowers the highest
 clock that the GPU may use. It never raises a clock, a voltage or the power.
 
-The limit is always removed at the end, also after an error or Ctrl+C. A second process does the
-same if this one is killed or its window is closed. A restart of the computer removes it as well.
+The limit is removed at the end, also after an error or Ctrl+C. A second process does the same if
+this one is killed or its window is closed. It also stops the running benchmark then, so that no
+result is saved with a limit that is already gone. A restart of the computer removes the limit too.
 
 With --dry-run, everything runs except the changes of the clock. This needs no special rights.
 """
@@ -29,9 +30,13 @@ from llm_inference.bench.machine import gpu_is_locked
 LIMITS = [None, 1500, 900, 2100, 1200, 1800, 700, 1650, 1050, 1950, 1350, None]
 CHECK_LIMIT = 1200  # for the test whether this GPU obeys at all
 LOG = Path(tempfile.gettempdir()) / "llm-inference-clock-limit.log"
+BENCHMARK = LOG.with_suffix(".pid")  # the process id of the running benchmark
 
+# From the Windows API.
 _SYNCHRONIZE = 0x00100000  # the right to wait for a process
 _FOREVER = 0xFFFFFFFF
+_STILL_RUNNING = 258
+_ALREADY_EXISTS = 183
 
 
 class Clock:
@@ -71,23 +76,48 @@ class Clock:
         return max(seen[len(seen) // 2 :])
 
 
+def write_log(text: str) -> None:
+    with LOG.open("a", encoding="utf-8") as log:
+        log.write(text + "\n")
+
+
+def stop_benchmark() -> None:
+    """Also its child processes. Does nothing if no benchmark is running."""
+    if BENCHMARK.exists():
+        command = ["taskkill", "/F", "/T", "/PID", BENCHMARK.read_text(encoding="utf-8")]
+        subprocess.run(command, capture_output=True)
+        BENCHMARK.unlink(missing_ok=True)
+
+
 def restore_when_gone(process_id: int, dry_run: bool) -> None:
     """Waits until the other process has ended, for whatever reason, and then removes the limit."""
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.OpenProcess.restype = ctypes.c_void_p
     kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+    # Everything that could fail comes before "waiting". Without that word, nothing is changed.
+    clock = Clock(dry_run)
     process = kernel32.OpenProcess(_SYNCHRONIZE, False, process_id)
-    if process:
-        LOG.write_text(f"waiting for process {process_id}\n", encoding="utf-8")
-        kernel32.WaitForSingleObject(process, _FOREVER)
-    Clock(dry_run).restore()
-    with LOG.open("a", encoding="utf-8") as log:
-        log.write("limit removed" + (" (dry run)" if dry_run else "") + "\n")
+    if not process or kernel32.WaitForSingleObject(process, 0) != _STILL_RUNNING:
+        write_log(f"cannot watch process {process_id}")
+        return
+    write_log(f"waiting for process {process_id}")
+    kernel32.WaitForSingleObject(process, _FOREVER)
+    stop_benchmark()
+    for _ in range(10):
+        try:
+            clock.restore()
+        except pynvml.NVMLError as error:
+            write_log(f"failed, trying again: {error}")
+            time.sleep(1)
+        else:
+            write_log("limit removed" + (" (dry run)" if dry_run else ""))
+            return
 
 
 def start_guard(process_id: int, dry_run: bool) -> None:
     """Starts the second process, and returns when it is ready."""
     LOG.unlink(missing_ok=True)
+    BENCHMARK.unlink(missing_ok=True)
     command = [sys.executable, __file__, "--restore-when-gone", str(process_id)]
     if dry_run:
         command.append("--dry-run")
@@ -113,7 +143,16 @@ def measure(limit: int | None, power_mode: str, output: Path | None) -> None:
     command += ["--power-mode", mode, "--backend", "cuda", "--model", "Qwen3.8-27B-INT4"]
     if output is not None:
         command += ["--output", str(output)]
-    subprocess.run(command, check=True)
+    process = subprocess.Popen(command)
+    BENCHMARK.write_text(str(process.pid), encoding="utf-8")
+    try:
+        exit_code = process.wait()
+    except BaseException:  # for example Ctrl+C
+        stop_benchmark()
+        raise
+    BENCHMARK.unlink(missing_ok=True)
+    if exit_code != 0:
+        sys.exit(f"The benchmark failed with exit code {exit_code}.")
 
 
 def main() -> None:
@@ -135,13 +174,22 @@ def main() -> None:
     if not gpu_is_locked():
         sys.exit("Take the GPU lock first: uv run python tools/gpu_lock.py acquire --task 23")
 
+    # Two at once would remove each other's limit. Windows deletes the name when this process ends.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW(None, False, "llm-inference-clock-limit")
+    if ctypes.get_last_error() == _ALREADY_EXISTS:
+        sys.exit("This script is already running.")
+
     clock = Clock(args.dry_run)
-    start_guard(ctypes.windll.kernel32.GetCurrentProcessId(), args.dry_run)
+    start_guard(kernel32.GetCurrentProcessId(), args.dry_run)
     try:
+        clock.restore()
+        free = clock.highest_under_load()
         clock.limit(CHECK_LIMIT)
-        highest = clock.highest_under_load()
-        print(f"With a limit of {CHECK_LIMIT} MHz, the GPU runs at {highest} MHz.", flush=True)
-        if highest > CHECK_LIMIT + 50 and not args.dry_run:
+        limited = clock.highest_under_load()
+        what = "without a limit again (dry run)" if args.dry_run else f"at most {CHECK_LIMIT} MHz"
+        print(f"The GPU runs at {free} MHz. Then {what}: {limited} MHz.", flush=True)
+        if not args.dry_run and not limited <= CHECK_LIMIT + 50 < free:
             sys.exit("This GPU does not obey the limit. The limit is removed again.")
         limits = [None, *args.limits, None] if args.limits else LIMITS
         for number, limit in enumerate(limits, start=1):

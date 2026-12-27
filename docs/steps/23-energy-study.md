@@ -4,7 +4,7 @@
 
 ## In short
 
-A GPU at full speed is not economical. With its clock limited to 1,800 MHz, our engine keeps **87% of its speed and needs 84.5% of the energy** for each token. A lower clock than about 1,650 MHz makes no sense: the engine becomes slower and needs more energy again.
+A GPU at full speed is not economical. With its clock limited to 1,800 MHz, our engine keeps about **87% of its speed and needs about 85% of the energy** for each token. A limit far below 1,650 MHz makes no sense: the engine becomes slower and needs more energy again.
 
 ## The problem
 
@@ -39,12 +39,12 @@ So there is a best point somewhere in the middle. This step looks for it.
 
 - **Mixed order.** The GPU gets warmer with time. If we went from high to low, warmth and clock would change together, and we could not tell them apart.
 - **No limit at the start and at the end.** If both results are the same, nothing else has changed in between.
-- **A test before.** Not every laptop obeys a limit. The script first sets one and looks at the clock under load.
+- **A test before.** Not every laptop obeys a limit. The script first looks at the clock under load, without a limit and with one.
 
 The limit belongs to the driver, not to the script. If the script crashed, the GPU would stay slow until the next restart. So there are two ways back:
 
 - `finally` removes the limit after an error and after Ctrl+C.
-- `start_guard` starts a second process that only waits until the first one is gone. It removes the limit even if the window is closed or the script is killed. A `finally` block does not run then.
+- `start_guard` starts a second process that only waits until the first one is gone. It removes the limit even if the window is closed or the script is killed. A `finally` block does not run then. It also stops the running benchmark. Otherwise, that would go on without the limit, and save a result with the wrong name.
 
 **2. [`chart.py`](../../benchmarks/energy/chart.py)** reads the files in `results/`, and creates the chart and the tables below.
 
@@ -62,7 +62,7 @@ uv run python tools/gpu_lock.py acquire --task 23
 uv run python benchmarks/energy/sweep.py --dry-run --power-mode "Turbo" --limits 1500 --output build/trial
 ```
 
-Expected: three measurements in about two and a half minutes, all with about the same speed.
+Expected: three measurements in about two and a half minutes, all with about the same speed. The clock at the start is the same twice, because a dry run sets no limit.
 
 ### 2. The clock limits
 
@@ -72,7 +72,7 @@ Changing the limit needs administrator rights. Open **Terminal (Admin)**, go to 
 uv run python benchmarks/energy/sweep.py --power-mode "Turbo"
 ```
 
-Expected: 12 results in about 13 minutes. The last line must show a clock far above 2,100 MHz. This means that the limit is gone.
+Expected: 12 results in about 13 minutes. The last line must show about the same clock as the first line without a limit. This means that the limit is gone. Ours was 2,857 MHz.
 
 ### 3. The power modes
 
@@ -92,6 +92,8 @@ uv run python tools/gpu_lock.py release --task 23
 uv run python benchmarks/energy/chart.py
 ```
 
+This uses all results of this step, ours and yours. On another computer, first save yours in an own folder with `--output`, and give that folder to the chart with `--results`.
+
 | If you see | Do this |
 |---|---|
 | `Start this in a terminal with administrator rights` | Use Terminal (Admin), or add `--dry-run` |
@@ -102,7 +104,7 @@ uv run python benchmarks/energy/chart.py
 
 ![Joules per generated token and speed, with different clock limits and power modes](23-energy.svg)
 
-The thin vertical lines show the smallest and the largest value of all runs. The energy axis does not start at 0.
+The thin vertical lines show the smallest and the largest value of all runs. Most are so short that the dot hides them. The axes do not start at 0.
 
 Qwen3.8-27B INT4, 128 prompt tokens, 256 generated tokens. The values are the median of five runs, and of ten runs without a limit. The energy includes the prompt. The files are `results/23-*.json`.
 
@@ -122,7 +124,9 @@ Qwen3.8-27B INT4, 128 prompt tokens, 256 generated tokens. The values are the me
 | Performance mode | 1,995 MHz | 157 W | 39.9 (95.8%) | 4.04 (95.4%) |
 | Silent mode | 2,238 MHz | 148 W | 36.5 (87.5%) | 4.17 (98.6%) |
 
-The two measurements without a limit, before and after all others, gave 41.7 and 41.6 tokens per second, and 4.20 and 4.27 joules. So differences below about 2% mean nothing here.
+The two measurements without a limit, before and after all others, gave 41.7 and 41.6 tokens per second, and 4.20 and 4.27 joules. So differences below about 2% mean nothing here. One reason is the energy counter: it moves in steps of 0.1 seconds, which is 1.6% of a run at full power.
+
+That is why we cannot say exactly where the lowest point is. The smallest value belongs to the limit of 1,650 MHz, but 1,800 MHz is within these 2%. From 1,350 MHz down, the energy clearly rises again.
 
 ### Prompts suffer more
 
@@ -135,19 +139,20 @@ The two measurements without a limit, before and after all others, gave 41.7 and
 | Performance mode | 616 (95%) |
 | Silent mode | 609 (94%) |
 
-Reading a prompt uses each weight for up to 512 tokens at once. So it needs much calculation and little memory traffic, and its speed follows the GPU clock. A limit is a bad idea for long prompts with short answers.
+Reading a prompt uses each weight for up to 512 tokens at once. So it needs much calculation and little memory traffic, and its speed follows the GPU clock. So for long prompts with short answers, a limit costs much speed. We did not measure how much energy it saves there.
 
 ### Which setting to use
 
 - **For long answers:** a limit of 1,800 MHz. It needs administrator rights, and a restart removes it: `nvidia-smi --lock-gpu-clocks=180,1800`.
 - **Without administrator rights:** Performance mode. It costs 4% of the speed and saves 5% of the energy.
-- **Not Silent mode:** it is about as fast as the limit of 1,800 MHz, but needs 17% more energy per token.
+- **Not Silent mode:** it writes about as fast as the limit of 1,800 MHz, but needs 17% more energy per token.
 
 ## What we learned
 
-- **Silent mode saves at the wrong place.** It lowers the clock of the memory from 14,000 to 11,200 MHz, and the GPU clock stays high. For our engine this is the wrong way round, because generating depends most on the memory.
-- **The real clock is lower than the limit.** With a limit of 1,500 MHz, the GPU ran at 1,230 MHz on average. In a simple test that only reads memory, a limit of 1,200 MHz gave 1,177 MHz. We do not know why the engine stays further below. The table has both numbers.
-- **The saving is real but moderate.** At the best point, a token still needs 83% of the energy. Making the engine itself faster helped much more: [in step 12](../../results/12-cuda-Qwen3.8-27B-INT4-int4-128-20261226-111416.json), the same work needed 42.3 joules per token. Now it is a tenth of that, without any limit.
+- **Two ways to the same speed.** Silent mode lowers the clock of the memory by 20%, from 14,000 to 11,200 MHz, and the GPU clock stays high. The limit of 1,800 MHz lowers the clock of the GPU by 22%, and the memory stays fast. Both cost 13% of the speed. But Silent mode uses 148 W, and the limit 125 W. For this engine, slowing down the GPU saves more than slowing down the memory. The likely reason is the voltage, which we cannot see.
+- **Generating is limited by both clocks.** We first wrote that it depends mostly on the memory. These numbers say otherwise: 20% less of one or the other costs about the same.
+- **The real clock is lower than the limit.** With a limit of 1,500 MHz, the GPU ran at 1,230 MHz on average. In the script's first test, which only reads memory, a limit of 1,200 MHz gave 1,177 MHz. We do not know why the engine stays further below. The table has both numbers.
+- **The saving is real but moderate.** At the best point, a token still needs about 83% of the energy. Making the engine itself faster helped much more: [in step 12](../../results/12-cuda-Qwen3.8-27B-INT4-int4-128-20261226-111416.json), the same work needed 42.3 joules per token. Now it is a tenth of that, without any limit. This includes the prompt, which took a third of the time then, and 3% now.
 - **Not measured:** the energy of the whole laptop, its noise, other models and longer prompts. NVML sees only the GPU.
 
 ## Check your understanding
@@ -161,7 +166,7 @@ At a high clock, the chip needs a high voltage, and each step costs much energy.
 <details>
 <summary>2. The clock went down by 22%, but the speed only by 13%. Why?</summary>
 
-Generating mostly waits for the memory, and the memory has its own clock, which stayed the same. Only the calculating part became slower.
+Only a part of the time depends on the GPU clock. The rest does not become longer, for example waiting for the memory, which has its own clock.
 </details>
 
 <details>
@@ -179,5 +184,5 @@ If the process is killed or its window is closed, Python does not run any more c
 <details>
 <summary>5. Why is Silent mode worse than a clock limit with the same speed?</summary>
 
-Silent mode slows down the memory, which limits the speed, and leaves the GPU clock high, which costs much energy. The limit does the opposite.
+Both cost 13% of the speed. Silent mode slows down the memory and leaves the GPU clock high, and the GPU uses 148 W. The limit slows down the GPU itself, and it uses only 125 W.
 </details>
