@@ -1,6 +1,6 @@
 # Step 23: Speed and energy
 
-**Task:** 23 · **PR:** PRLINK · **Previous step:** [22, The energy of a request](22-energy-metrics.md)
+**Task:** 23 · **PR:** [#32](https://github.com/skycrane98/llm-inference/pull/32) · **Previous step:** [22, The energy of a request](22-energy-metrics.md)
 
 ## In short
 
