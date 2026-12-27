@@ -11,7 +11,7 @@ The engine started simple and slow. Then each optimization was measured and expl
 <!-- results: written by site/build.py -->
 With a prompt of 128 tokens, the engine writes **41.7 tokens per second**. The first complete version wrote 4.7.
 
-[llama.cpp](https://github.com/ggml-org/llama.cpp), a widely used and much more general engine, writes 50.5 with the same weights. So this engine reaches 83% of its speed when writing, and 40% when reading a prompt of 4,096 tokens.
+[llama.cpp](https://github.com/ggml-org/llama.cpp), a widely used and much more general engine, writes 50.5 with the same weights. So this engine reaches 83% of its speed when writing, and 40% when reading a prompt of 4,096 tokens. With 32,768 tokens, it reaches 73% when writing and 35% when reading.
 
 | Prompt tokens | | This engine | llama.cpp |
 |---|---|---|---|
@@ -30,7 +30,7 @@ Both engines ran on the same laptop in its Turbo mode, with the same INT4 weight
 
 ![Generated tokens per second of each version](site/public/speed.svg)
 
-With a limit of 1,800 MHz for the GPU clock, the engine keeps most of its speed and needs less energy per token. [Step 23](docs/steps/23-energy-study.md) shows how much.
+With a limit of 1,800 MHz for the GPU clock, the engine keeps most of its writing speed and needs less energy per token, but it reads prompts much more slowly. [Step 23](docs/steps/23-energy-study.md) shows how much.
 
 ## How it works
 
@@ -80,7 +80,7 @@ You need Windows 11 and an NVIDIA GPU of the RTX 50 series. The 27B needs 24 GB 
    uv run python -m llm_inference.server --backend fake
    ```
 
-3. [Step 06](docs/steps/06-int4-weights.md#run-it-yourself) downloads and converts the 27B. Then start the server with it:
+3. [Step 06](docs/steps/06-int4-weights.md#run-it-yourself) downloads and converts the 27B. Stop the first server with Ctrl+C, and start it again with the model:
 
    ```powershell
    uv run python -m llm_inference.server --backend cuda --model Qwen3.8-27B-INT4
@@ -95,7 +95,7 @@ You need Windows 11 and an NVIDIA GPU of the RTX 50 series. The 27B needs 24 GB 
 ## Limitations
 
 - One user and one conversation at a time
-- Only this model family, and the CUDA engine runs only the 27B
+- Only this model family. The CUDA engine was tested only with the 27B and a tiny made-up model
 - Text only: no images, no tool calls
 - Reading a prompt is much slower than in llama.cpp
 - Tested on a single laptop

@@ -30,7 +30,7 @@ Every number in the bar charts is a link to its file. So a visitor can check it.
 
 ### Compare only what can be compared
 
-The script uses a result only if it has the right model and was measured in the laptop's Turbo mode. The results with a limited clock from step 23 belong only to the energy chart. Otherwise, a test with a slow clock would look like a slower engine.
+The script uses a result only if it has the right model, 256 generated tokens, and was measured in the laptop's Turbo mode. The results with a limited clock from step 23 belong only to the energy chart. Otherwise, a test with a slow clock would look like a slower engine.
 
 ### Honest charts
 
@@ -44,7 +44,7 @@ The script uses a result only if it has the right model and was measured in the 
 
 **2. [`template.html`](../../site/template.html)** is the page without numbers. `{{SPEED}}` and similar names are the gaps. The script stops if a gap stays empty, or if it has a value that the page does not use.
 
-The page needs no library and loads nothing from other servers. The bars are simple HTML boxes with a width in percent, so they fit every screen, and also work without JavaScript. Only the energy chart is drawn in the browser. A picture would shrink on a phone until its text is too small to read.
+The page needs no library and loads nothing from other servers. The bars are simple HTML boxes with a width in percent, so they fit every screen. Without JavaScript, the page shows all four views of the first chart below each other, and the energy as a table. Only the energy chart is drawn in the browser. A picture would shrink on a phone until its text is too small to read.
 
 **3. [`pages.yml`](../../.github/workflows/pages.yml)** publishes the folder `site/public/` with GitHub Pages after each merge that changes it. It has only the rights that it needs for this.
 
@@ -95,7 +95,8 @@ This step measures nothing new. We checked the page in a browser:
 
 - **Rounding twice changes a number.** Our first version calculated the energy share from values that were already rounded for the chart. The page said 84.4%, and the guide of step 23 said 84.5%. Now the script calculates with the full numbers and rounds only at the end.
 - **The newest result is not always the right one.** Step 23 added slower results on purpose. Without a rule for the power mode, the charts would have shown them as the current speed.
-- **Most of the work was done early.** The large steps in writing speed came from reading the weights better and from fewer kernels. The last four versions changed the writing speed by less than 1%. They made reading prompts 15 times as fast.
+- **Most of the work was done early.** Three things made writing faster: reading the weights in wide blocks (3.2 times), using many threads for the norm (1.9 times), and then fewer kernels with fewer starts (1.5 times). The last four versions changed the writing speed by less than 1%. They made reading a prompt of 128 tokens 15 times as fast.
+- **A number needs its conditions.** Our first page said that a clock limit keeps 87% of the speed. A review pointed out that this is true only for writing. Reading prompts keeps only 73%. Now the text says both.
 
 ## Check your understanding
 

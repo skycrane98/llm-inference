@@ -37,7 +37,7 @@ a { color: var(--link) }
 .choice { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 }
 button {
   font: inherit; font-size: 14px; padding: 6px 14px; border-radius: 999px; cursor: pointer;
-  color: var(--text); background: transparent; border: 1px solid var(--line);
+  color: var(--text); background: transparent; border: 1px solid var(--quiet);
 }
 button[aria-pressed="true"] { background: var(--text); color: var(--surface); border-color: var(--text) }
 :focus-visible { outline: 2px solid var(--ours); outline-offset: 2px }
@@ -60,7 +60,7 @@ button[aria-pressed="true"] { background: var(--text); color: var(--surface); bo
 #plot circle { stroke: var(--surface); stroke-width: 2; fill: var(--ours) }
 #plot circle.mode { fill: var(--mode) }
 .key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; background: var(--ours) }
-.entry { white-space: nowrap; margin-right: 12px }
+.entry { display: inline-block; margin-right: 12px }
 .key.second { background: var(--mode) }
 .scroll { overflow-x: auto }
 table { border-collapse: collapse; font-size: 14px; margin: 8px 0 }
@@ -75,6 +75,11 @@ footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line);
   .panel .bar { grid-template-columns: 1fr; gap: 0; padding: 4px 0 }
 }
 </style>
+<noscript><style>
+  /* Without JavaScript, all views of the first chart are shown, and the energy chart is a table. */
+  .panel[hidden] { display: block; margin-top: 24px }
+  .choice, #plot, .points { display: none }
+</style></noscript>
 </head>
 <body>
 <main>
@@ -83,39 +88,39 @@ footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line);
 <p><a href="{{GITHUB}}">Code and guides on GitHub</a></p>
 
 <ul class="facts">
-<li><strong>{{SPEED}}</strong><span>tokens per second when writing</span></li>
-<li><strong>{{FASTER}}×</strong><span>as fast as the first version, which wrote {{FIRST_SPEED}}</span></li>
-<li><strong>{{SHARE}}</strong><span>of llama.cpp's writing speed with the same weights</span></li>
-<li><strong>{{JOULES}} J</strong><span>per token, the first version needed {{FIRST_JOULES}}</span></li>
+<li><strong>{{SPEED}}</strong><span>tokens per second when writing, with a prompt of 128 tokens</span></li>
+<li><strong>{{FASTER}}×</strong><span>as fast as the first version, which wrote {{FIRST_SPEED}} tokens per second</span></li>
+<li><strong>{{SHARE}}</strong><span>of llama.cpp's writing speed with the same weights and prompt</span></li>
+<li><strong>{{JOULES}} J</strong><span>per generated token, with the prompt. The first version needed {{FIRST_JOULES}} J</span></li>
 </ul>
 
 <h2>What each step achieved</h2>
-<p>To write one token, the engine must read all weights from the GPU's memory once. The memory therefore sets a limit for the speed. The engine now uses {{BANDWIDTH}} of what the memory can deliver.</p>
+<p>To write one token, the engine must read all weights in the GPU's memory once. Only the word table is somewhere else, in the computer's normal memory. The memory therefore sets a limit for the speed. The engine now uses {{BANDWIDTH}} of what the memory can deliver.</p>
 <p class="note">Select a name to read how the step works, or a number to see its result file.</p>
 <div class="choice" role="group" aria-label="What the chart shows">{{BUTTONS}}</div>
 {{VERSIONS}}
 
 <h2>Compared with llama.cpp</h2>
-<p>llama.cpp is a widely used and much more general engine. With a short prompt, it writes {{LLAMA_SPEED}} tokens per second with the same weights on the same laptop. This engine reaches {{SHARE}} of that. It is much slower when reading a prompt: with 4,096 tokens, it reaches {{PROMPT_SHARE}}.</p>
+<p>llama.cpp is a widely used and much more general engine. With a short prompt, it writes {{LLAMA_SPEED}} tokens per second with the same weights on the same laptop. This engine reaches {{SHARE}} of that. It is much slower when reading a prompt: with 4,096 tokens, it reaches {{PROMPT_SHARE}}. {{LONGEST}}</p>
 <div class="cards">
 {{COMPARISON}}
 </div>
 
 <h2>Speed and energy</h2>
-<p>A GPU at full speed is not economical. If its clock is limited to 1,800 MHz, the engine keeps about {{ECO_SPEED}} of its speed and needs about {{ECO_JOULES}} of the energy per token. <a href="{{GITHUB}}/blob/main/docs/steps/23-energy-study.md">How this was measured</a></p>
-<p class="note"><span class="entry"><span class="key"></span>Turbo mode with a limit for the GPU clock</span> <span class="entry"><span class="key second"></span>Performance mode</span><br>Joules per generated token, by speed. Lower and further right is better. The axes do not start at 0.</p>
+<p>A GPU at full speed is not economical. If its clock is limited to 1,800 MHz, the engine keeps about {{ECO_SPEED}} of its writing speed and needs about {{ECO_JOULES}} of the energy per token. Reading a prompt suffers more: it keeps {{ECO_PROMPT}} of its speed. <a href="{{GITHUB}}/blob/main/docs/steps/23-energy-study.md">How this was measured</a></p>
+<p class="note points"><span class="entry"><span class="key"></span>Turbo mode with a limit for the GPU clock</span> <span class="entry"><span class="key second"></span>Performance mode</span><br>Joules per generated token, by speed. Lower and further right is better. The axes do not start at 0.</p>
 <div id="plot"></div>
 <details><summary>Show the numbers as a table</summary>
 <div class="scroll"><table><thead><tr><th>Setting</th><th>Tokens per second</th><th>Joules per token</th><th>Power</th></tr></thead><tbody>{{ENERGY_ROWS}}</tbody></table></div>
 </details>
 
 <h2>How to read these numbers</h2>
-<p>Hardware: {{GPU}} with 24 GB, power supply connected, the laptop's Turbo mode. Model: Qwen3.8-27B with INT4 weights. The engine calculates in FP32 when it writes, and rounds the inputs of the matrices to INT8 when it reads a prompt.</p>
-<p>The step chart and the energy chart use 128 prompt tokens and 256 generated tokens. All values are medians of at least five runs. Only the energy of the GPU is counted, not of the whole laptop. The newest result of the engine is from {{DATE}}.</p>
+<p>Hardware: {{GPU}} with 24 GB, power supply connected, the laptop's Turbo mode, except for the point with Performance mode. Model: Qwen3.8-27B with INT4 weights. The engine calculates in FP32 when it writes, and rounds the inputs of the matrices to INT8 when it reads a prompt. llama.cpp rounds them in both cases.</p>
+<p>The step chart and the energy chart use 128 prompt tokens and 256 generated tokens. Speeds, times and energies are medians of at least five runs, and the power is an average. The energy chart has its own measurements, so its value without a limit is slightly different from the one at the top. Only the energy of the GPU is counted, not of the whole laptop. The newest result of the engine is from {{DATE}}.</p>
 
 <footer>Built with an AI coding assistant. All numbers come from the <a href="{{GITHUB}}/tree/main/results">result files</a> in the repository.</footer>
 </main>
-<div id="tip" role="status" hidden></div>
+<div id="tip" aria-hidden="true" hidden></div>
 <script>
 const points = {{ENERGY_DATA}};
 

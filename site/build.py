@@ -9,12 +9,11 @@ No number on the page or in the README's results is typed by hand.
 import argparse
 import json
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 
-from llm_inference.bench.chart import draw_speed_chart
 from llm_inference.bench.results import EngineResult, Summary, load
 
 REPO = Path(__file__).resolve().parents[1]
@@ -24,6 +23,7 @@ from chart import read_points  # noqa: E402 (this folder is not a package)
 GITHUB = "https://github.com/skycrane98/llm-inference"
 MODEL = "Qwen3.8-27B-INT4"
 LENGTHS = (128, 4096, 32768)  # prompt tokens
+GENERATED = 256
 OURS, LLAMA = "cuda", "llama.cpp"
 START, END = "<!-- results: written by site/build.py -->", "<!-- end of results -->"
 
@@ -42,6 +42,23 @@ VERSIONS = {
     "chunked-deltanet": ("DeltaNet for 64 tokens at once", "20-prefill-deltanet"),
 }
 NEWEST = list(VERSIONS)[-1]
+
+# The colors change with the reader's light or dark mode.
+PICTURE_STYLE = """
+  text { font: 13px system-ui, sans-serif; fill: #666666 }
+  .title { font-size: 16px; font-weight: 600; fill: #191919 }
+  .label { fill: #191919 }
+  .surface { fill: #ffffff }
+  .ours { fill: #257de0 }
+  .llama { fill: #f47230 }
+  @media (prefers-color-scheme: dark) {
+    text { fill: #9c9c9c }
+    .title, .label { fill: #efefef }
+    .surface { fill: #191919 }
+    .ours { fill: #338ced }
+    .llama { fill: #e76624 }
+  }
+"""
 
 
 @dataclass(frozen=True)
@@ -72,7 +89,7 @@ METRICS = [
         "bandwidth",
         "Memory use",
         "Share of the measured memory bandwidth that writing uses. Each token must read all "
-        "weights, so 100% is the limit. Higher is better.",
+        "weights in the GPU's memory, so 100% is the limit. Higher is better.",
         _bandwidth_share,
         "{:.0f}%",
     ),
@@ -121,7 +138,7 @@ class Results:
         for result, name in sorted(engines, key=lambda pair: pair[0].origin.time):
             work = result.workload
             official = result.machine.power_mode == "Turbo" and result.origin.task != "23"
-            if not official or work.model != MODEL:
+            if not official or work.model != MODEL or work.generated_tokens != GENERATED:
                 continue
             variant = LLAMA if work.backend == LLAMA else work.kernel_variant
             self._newest[work.backend, variant, work.prompt_tokens] = result
@@ -203,6 +220,8 @@ def energy_data() -> tuple[list[dict], str, dict[str, str]]:
     clocks = [full, *sorted(points.values(), key=lambda p: -p.limit)]
     data, rows = [], []
     for point in [*clocks, performance]:
+        if not (15 <= point.speed.median <= 45 and 3.2 <= point.joules.median <= 4.6):
+            raise ValueError(f"{point.name} is outside the chart: change draw() in template.html")
         name = f"At most {point.limit:,} MHz" if point.limit else f"{point.name} mode"
         data.append(
             {
@@ -219,6 +238,7 @@ def energy_data() -> tuple[list[dict], str, dict[str, str]]:
         )
     text = {
         "ECO_SPEED": f"{limited.speed.median / full.speed.median:.0%}",
+        "ECO_PROMPT": f"{limited.prompt_speed.median / full.prompt_speed.median:.0%}",
         "ECO_JOULES": f"{limited.joules.median / full.joules.median:.1%}",
     }
     return data, "".join(rows), text
@@ -236,6 +256,7 @@ def build_page(results: Results) -> str:
         "LLAMA_SPEED": f"{llama.decode_tokens_per_s.median:.1f}",
         "SHARE": f"{speed / llama.decode_tokens_per_s.median:.0%}",
         "PROMPT_SHARE": _share(long_ours, long_llama),
+        "LONGEST": _longest_text(results),
         "BANDWIDTH": f"{ours.bandwidth_use.of_measured:.0%}",
         "JOULES": f"{ours.joules_per_token.median:.1f}",
         "FIRST_JOULES": f"{first.joules_per_token.median:.1f}",
@@ -263,6 +284,47 @@ def _share(ours: EngineResult, other: EngineResult) -> str:
     return f"{ours.prompt_tokens_per_s.median / other.prompt_tokens_per_s.median:.0%}"
 
 
+def _longest_text(results: Results) -> str:
+    """Both shares for the longest prompt, where the engine is weakest."""
+    length = LENGTHS[-1]
+    ours, llama = results.ours(length=length), results.llama(length)
+    writing = ours.decode_tokens_per_s.median / llama.decode_tokens_per_s.median
+    return (
+        f"With {length:,} tokens, it reaches {writing:.0%} when writing and "
+        f"{_share(ours, llama)} when reading."
+    )
+
+
+def draw_versions(results: Results) -> str:
+    """The writing speed of all versions as a picture for the README."""
+    names = [name for name, _ in VERSIONS.values()]
+    rows = [(name, results.ours(v), "ours") for name, v in zip(names, VERSIONS, strict=True)]
+    rows.append((LLAMA, results.llama(), "llama"))
+    fastest = max(result.decode_tokens_per_s.median for _, result, _ in rows)
+    left, plot, top, step = 250, 400, 72, 30
+    height = top + step * len(rows) + 12
+    gpu = results.ours().machine.gpu.removeprefix("NVIDIA ")
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 {height}" width="720" '
+        f'height="{height}" role="img" aria-label="Writing speed of each version">',
+        f"<style>{PICTURE_STYLE}</style>",
+        f'<rect class="surface" width="720" height="{height}"/>',
+        '<text class="title" x="16" y="26">Generated tokens per second, by version</text>',
+        f'<text x="16" y="46">{MODEL}, {escape(gpu)}, {LENGTHS[0]} prompt tokens, '
+        f"{GENERATED} generated</text>",
+    ]
+    for i, (name, result, css) in enumerate(rows):
+        speed = result.decode_tokens_per_s.median
+        y, width = top + step * i, plot * speed / fastest
+        lines += [
+            f'<text class="label" x="{left - 10}" y="{y + 13}" text-anchor="end">'
+            f"{escape(name)}</text>",
+            f'<rect class="{css}" x="{left}" y="{y}" width="{width:.1f}" height="17" rx="3"/>',
+            f'<text class="label" x="{left + width + 8:.1f}" y="{y + 13}">{speed:.1f}</text>',
+        ]
+    return "\n".join([*lines, "</svg>"]) + "\n"
+
+
 def build_readme_results(results: Results) -> str:
     ours, llama, first = results.ours(), results.llama(), results.ours("simple")
     speed, reference = ours.decode_tokens_per_s.median, llama.decode_tokens_per_s.median
@@ -274,7 +336,7 @@ def build_readme_results(results: Results) -> str:
         f"engine, writes {reference:.1f} with the same weights. So this engine reaches "
         f"{speed / reference:.0%} of its speed when writing, and "
         f"{_share(results.ours(length=4096), results.llama(4096))} when reading a prompt of "
-        f"4,096 tokens.",
+        f"4,096 tokens. {_longest_text(results)}",
         "",
         "| Prompt tokens | | This engine | llama.cpp |",
         "|---|---|---|---|",
@@ -299,11 +361,10 @@ def replace_results(readme: str, new: str) -> str:
 
 
 def build(results: Results) -> dict[Path, str]:
-    shown: Sequence[EngineResult] = [*(results.ours(v) for v in VERSIONS), results.llama()]
     readme = REPO / "README.md"
     return {
         REPO / "site" / "public" / "index.html": build_page(results),
-        REPO / "site" / "public" / "speed.svg": draw_speed_chart(shown),
+        REPO / "site" / "public" / "speed.svg": draw_versions(results),
         readme: replace_results(readme.read_text(encoding="utf-8"), build_readme_results(results)),
     }
 
