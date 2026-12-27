@@ -74,9 +74,9 @@ uv run python benchmarks/energy/sweep.py --power-mode "Turbo"
 
 Expected: 12 results in about 13 minutes. The last line must show about the same clock as the first line without a limit. This means that the limit is gone. Ours was 2,857 MHz.
 
-### 3. The power modes
+### 3. Performance mode
 
-Switch the mode in the app of the laptop's maker. Then measure, with the name of the mode:
+Switch the mode in the app of the laptop's maker. Then measure:
 
 ```powershell
 uv run python -m llm_inference.bench engine --task 23 --power-mode "Performance" --backend cuda --model Qwen3.8-27B-INT4
@@ -97,16 +97,16 @@ This uses all results of this step, ours and yours. On another computer, first s
 | If you see | Do this |
 |---|---|
 | `Start this in a terminal with administrator rights` | Use Terminal (Admin), or add `--dry-run` |
-| `This GPU does not obey the limit` | The laptop does not allow it. Only the power modes are left |
+| `This GPU does not obey the limit` | The laptop does not allow it. Only the laptop's power modes are left |
 | The GPU stays slow after an interrupted run | Run `nvidia-smi --reset-gpu-clocks` as administrator, or restart the laptop |
 
 ## Results
 
-![Joules per generated token and speed, with different clock limits and power modes](23-energy.svg)
+![Joules per generated token and speed, with different clock limits and in Performance mode](23-energy.svg)
 
 The thin vertical lines show the smallest and the largest value of all runs. Most are so short that the dot hides them. The axes do not start at 0.
 
-Qwen3.8-27B INT4, 128 prompt tokens, 256 generated tokens. The values are the median of five runs, and of ten runs without a limit. The energy includes the prompt. The files are `results/23-*.json`.
+Qwen3.8-27B INT4, 128 prompt tokens, 256 generated tokens. The values are the median of five runs, of ten runs without a limit, and of 20 runs in Performance mode. The energy includes the prompt. The files are `results/23-*.json`.
 
 | Setting | GPU clock | Power | Tokens per second | Joules per token |
 |---|---|---|---|---|
@@ -121,8 +121,7 @@ Qwen3.8-27B INT4, 128 prompt tokens, 256 generated tokens. The values are the me
 | At most 1,050 MHz | 908 MHz | 84 W | 21.4 (51.4%) | 4.05 (95.8%) |
 | At most 900 MHz | 798 MHz | 79 W | 19.7 (47.3%) | 4.18 (98.8%) |
 | At most 700 MHz | 649 MHz | 74 W | 17.7 (42.4%) | 4.37 (103.2%) |
-| Performance mode | 1,995 MHz | 157 W | 39.9 (95.8%) | 4.04 (95.4%) |
-| Silent mode | 2,238 MHz | 148 W | 36.5 (87.5%) | 4.17 (98.6%) |
+| Performance mode | 1,979 MHz | 157 W | 40.0 (95.9%) | 4.04 (95.4%) |
 
 The two measurements without a limit, before and after all others, gave 41.7 and 41.6 tokens per second, and 4.20 and 4.27 joules. So differences below about 2% mean nothing here. One reason is the energy counter: it moves in steps of 0.1 seconds, which is 1.6% of a run at full power.
 
@@ -136,8 +135,7 @@ That is why we cannot say exactly where the lowest point is. The smallest value 
 | At most 1,800 MHz | 473 (73%) |
 | At most 1,650 MHz | 436 (68%) |
 | At most 1,200 MHz | 308 (48%) |
-| Performance mode | 616 (95%) |
-| Silent mode | 609 (94%) |
+| Performance mode | 614 (95%) |
 
 Reading a prompt uses each weight for up to 512 tokens at once. So it needs much calculation and little memory traffic, and its speed follows the GPU clock. So for long prompts with short answers, a limit costs much speed. We did not measure how much energy it saves there.
 
@@ -145,14 +143,12 @@ Reading a prompt uses each weight for up to 512 tokens at once. So it needs much
 
 - **For long answers:** a limit of 1,800 MHz. It needs administrator rights, and a restart removes it: `nvidia-smi --lock-gpu-clocks=180,1800`.
 - **Without administrator rights:** Performance mode. It costs 4% of the speed and saves 5% of the energy.
-- **Not Silent mode:** it writes about as fast as the limit of 1,800 MHz, but needs 17% more energy per token.
 
 ## What we learned
 
-- **Two ways to the same speed.** Silent mode lowers the clock of the memory by 20%, from 14,000 to 11,200 MHz, and the GPU clock stays high. The limit of 1,800 MHz lowers the clock of the GPU by 22%, and the memory stays fast. Both cost 13% of the speed. But Silent mode uses 148 W, and the limit 125 W. For this engine, slowing down the GPU saves more than slowing down the memory. The likely reason is the voltage, which we cannot see.
-- **Generating is limited by both clocks.** We first wrote that it depends mostly on the memory. These numbers say otherwise: 20% less of one or the other costs about the same.
 - **The real clock is lower than the limit.** With a limit of 1,500 MHz, the GPU ran at 1,230 MHz on average. In the script's first test, which only reads memory, a limit of 1,200 MHz gave 1,177 MHz. We do not know why the engine stays further below. The table has both numbers.
 - **The saving is real but moderate.** At the best point, a token still needs about 83% of the energy. Making the engine itself faster helped much more: [in step 12](../../results/12-cuda-Qwen3.8-27B-INT4-int4-128-20261226-111416.json), the same work needed 42.3 joules per token. Now it is a tenth of that, without any limit. This includes the prompt, which took a third of the time then, and 3% now.
+- **One measurement is not enough.** We also tried the laptop's Silent mode. A repetition gave a different result, because the laptop changed the clock of its memory during the runs. So this mode is not part of the study. After that, we measured Performance mode three more times, and all four results agree.
 - **Not measured:** the energy of the whole laptop, its noise, other models and longer prompts. NVML sees only the GPU.
 
 ## Check your understanding
@@ -182,7 +178,7 @@ If the process is killed or its window is closed, Python does not run any more c
 </details>
 
 <details>
-<summary>5. Why is Silent mode worse than a clock limit with the same speed?</summary>
+<summary>5. Why do we not simply use the setting with the lowest energy?</summary>
 
-Both cost 13% of the speed. Silent mode slows down the memory and leaves the GPU clock high, and the GPU uses 148 W. The limit slows down the GPU itself, and it uses only 125 W.
+A limit of 1,650 MHz needs only about 2% less energy than 1,800 MHz, which is within the measuring error. But the engine writes 6% slower.
 </details>

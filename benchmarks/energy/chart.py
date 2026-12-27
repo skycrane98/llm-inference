@@ -15,7 +15,7 @@ from llm_inference.bench.results import EngineResult, EngineRun, Summary, load_a
 REPO = Path(__file__).resolve().parents[2]
 CHART = REPO / "docs" / "steps" / "23-energy.svg"
 
-OTHER_MODES = ("Performance", "Silent")
+OTHER_MODES = ("Performance",)
 
 WIDTH, HEIGHT = 720, 460
 LEFT, RIGHT, TOP, BOTTOM = 64, 696, 96, 408  # of the area with the points
@@ -31,7 +31,6 @@ LABELS = {
     "at most 2100 MHz": (12, 5, "start"),
     "Turbo": (0, -16, "middle"),
     "Performance": (-12, 0, "end"),
-    "Silent": (0, -14, "middle"),
 }
 
 # The colors change with the reader's light or dark mode.
@@ -155,7 +154,7 @@ def draw(clocks: list[Point], modes: list[Point]) -> str:
         '<circle class="clock" cx="22" cy="67" r="6"/>',
         '<text x="34" y="71">Turbo mode with a limit for the GPU clock</text>',
         '<circle class="mode" cx="322" cy="67" r="6"/>',
-        '<text x="334" y="71">Other power modes of the laptop</text>',
+        '<text x="334" y="71">Performance mode of the laptop</text>',
     ]
     for value in ticks(JOULES):
         at = y(value)
