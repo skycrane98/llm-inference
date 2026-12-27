@@ -73,24 +73,46 @@ Each guide explains the problem, the idea with a small example, the code and the
 
 You need Windows 11 and an NVIDIA GPU of the RTX 50 series. The 27B needs 24 GB of GPU memory and about 50 GB on the disk.
 
+### The first time
+
 1. [Step 01](docs/steps/01-scaffold.md#run-it-yourself) installs the tools and builds the engine.
-2. You can try the server without a model:
+2. [Step 06](docs/steps/06-int4-weights.md#run-it-yourself) downloads and converts the 27B.
+
+To try only the server, without a model and without a GPU, use `--backend fake` in the command below.
+
+### Every day
+
+1. Start the server in the project's folder. It is ready when it prints `Uvicorn running on http://127.0.0.1:8000`:
 
    ```powershell
-   uv run python -m llm_inference.server --backend fake
+   uv run python -m llm_inference.server --backend cuda
    ```
 
-3. [Step 06](docs/steps/06-int4-weights.md#run-it-yourself) downloads and converts the 27B. Stop the first server with Ctrl+C, and start it again with the model:
-
-   ```powershell
-   uv run python -m llm_inference.server --backend cuda --model Qwen3.8-27B-INT4
-   ```
-
-4. Ask it something in a second terminal:
+2. Ask something in a second terminal. Add `--no-thinking` for a faster answer without reasoning:
 
    ```powershell
    uv run python -m llm_inference.server.example "What is 17 times 23?"
    ```
+
+3. Stop the server with Ctrl+C when you need the GPU for something else. Until then, the model fills most of its memory.
+
+### From your own program
+
+The server understands the chat API of OpenAI, at `http://127.0.0.1:8000/v1` and with any text as the key:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="unused")
+reply = client.chat.completions.create(
+    model="Qwen3.8-27B-INT4",
+    messages=[{"role": "user", "content": "Name three rivers in Europe."}],
+    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+)
+print(reply.choices[0].message.content)
+```
+
+To continue a conversation, send all earlier messages again. The server has no password, and with its normal settings only programs on the same computer can reach it. [Step 21](docs/steps/21-openai-api.md) explains the settings and what to do about errors.
 
 ## Limitations
 

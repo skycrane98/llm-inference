@@ -4,7 +4,7 @@
 
 ## In short
 
-The project now has a [README](../../README.md) and a [results page](https://skycrane98.github.io/llm-inference/) with interactive charts. A small script writes all their results from the files in `results/`, so nobody has to type a number.
+The project now has a [README](../../README.md) and a [results page](https://skycrane98.github.io/llm-inference/) with interactive charts. Both also explain how to run the engine every day. A small script writes all their results from the files in `results/`, so nobody has to type a number.
 
 ## The problem
 
@@ -90,6 +90,7 @@ This step measures nothing new. We checked the page in a browser:
 | Dark mode | Follows the system setting |
 | Keyboard only | All buttons, links and points can be reached, and show their details |
 | Numbers | `site/build.py --check` finds no difference |
+| Section "How to run it" | We ran each command and the Python example with the 27B, and all of them answered |
 
 ## What we learned
 

@@ -66,6 +66,13 @@ button[aria-pressed="true"] { background: var(--text); color: var(--surface); bo
 table { border-collapse: collapse; font-size: 14px; margin: 8px 0 }
 th, td { text-align: left; padding: 6px 16px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap }
 summary { cursor: pointer; font-size: 14px }
+.wrap td { white-space: normal; vertical-align: top; min-width: 150px }
+#run ~ h3 { margin: 24px 0 4px }
+code { font: 0.9em ui-monospace, Consolas, monospace; overflow-wrap: anywhere }
+.code { position: relative; margin: 0 0 12px }
+pre { margin: 0; padding: 14px 80px 14px 16px; overflow-x: auto; background: var(--card); border-radius: 8px }
+pre code { font-size: 13px; overflow-wrap: normal }
+.copy { position: absolute; top: 8px; right: 8px; padding: 3px 10px; font-size: 12px; background: var(--surface) }
 #tip {
   position: fixed; pointer-events: none; z-index: 1; max-width: 240px; padding: 6px 10px;
   border-radius: 6px; background: var(--text); color: var(--surface); font-size: 13px;
@@ -73,6 +80,7 @@ summary { cursor: pointer; font-size: 14px }
 footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--quiet); font-size: 14px }
 @media (max-width: 600px) {
   .panel .bar { grid-template-columns: 1fr; gap: 0; padding: 4px 0 }
+  pre { padding: 44px 16px 14px }
 }
 </style>
 <noscript><style>
@@ -85,7 +93,7 @@ footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line);
 <main>
 <h1>A 27B language model on a laptop GPU, step by step</h1>
 <p>This inference engine runs Qwen3.8-27B on a single {{GPU}} with 24 GB, natively on Windows. Its CUDA kernels were written for this project, without a kernel library. Every optimization was measured and explained.</p>
-<p><a href="{{GITHUB}}">Code and guides on GitHub</a></p>
+<p><a href="#run">How to run it</a> · <a href="{{GITHUB}}">Code and guides on GitHub</a></p>
 
 <ul class="facts">
 <li><strong>{{SPEED}}</strong><span>tokens per second when writing, with a prompt of 128 tokens</span></li>
@@ -114,6 +122,39 @@ footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line);
 <div class="scroll"><table><thead><tr><th>Setting</th><th>Tokens per second</th><th>Joules per token</th><th>Power</th></tr></thead><tbody>{{ENERGY_ROWS}}</tbody></table></div>
 </details>
 
+<h2 id="run">How to run it</h2>
+<p>You need Windows 11, an NVIDIA GPU of the RTX 50 series with 24 GB, and about 50 GB on the disk. The first time, <a href="{{GITHUB}}/blob/main/docs/steps/01-scaffold.md#run-it-yourself">build the engine</a>, then <a href="{{GITHUB}}/blob/main/docs/steps/06-int4-weights.md#run-it-yourself">download and convert the model</a>. After that, only these steps are left:</p>
+<h3>1. Start the server</h3>
+<p>Open PowerShell in the project's folder.</p>
+<div class="code"><pre><code>uv run python -m llm_inference.server --backend cuda</code></pre></div>
+<p>It is ready when it prints <code>Uvicorn running on http://127.0.0.1:8000</code>. Leave this window open.</p>
+<h3>2. Ask something</h3>
+<p>Use a second PowerShell window in the same folder. The model first shows its reasoning, then the answer.</p>
+<div class="code"><pre><code>uv run python -m llm_inference.server.example "What is 17 times 23?"</code></pre></div>
+<p>Add <code>--no-thinking</code> for a faster answer without reasoning, or <code>--max-tokens 8000</code> if a long answer is cut off. This command does not remember earlier questions.</p>
+<h3>3. Or use it from your own program</h3>
+<p>The server understands the chat API of OpenAI. Any program that lets you set the address can try it, with the address <code>http://127.0.0.1:8000/v1</code>, the model <code>Qwen3.8-27B-INT4</code> and any text as the key. In Python:</p>
+<div class="code"><pre><code>from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="unused")
+reply = client.chat.completions.create(
+    model="Qwen3.8-27B-INT4",
+    messages=[{"role": "user", "content": "Name three rivers in Europe."}],
+    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+)
+print(reply.choices[0].message.content)</code></pre></div>
+<p>To continue a conversation, send all earlier messages again. The engine then reads them again, so long conversations take longer to start.</p>
+<h3>4. Stop it</h3>
+<p>Press Ctrl+C in the server's window. Until then, the model fills most of the GPU's memory, so stop it before you start a game or another large program.</p>
+<h3>If something goes wrong</h3>
+<div class="scroll"><table class="wrap"><thead><tr><th>If you see</th><th>Do this</th></tr></thead><tbody>
+<tr><td><code>Set ENGINE_MODELS_DIR</code></td><td>Set it to the folder with the models, as in the guide for the model</td></tr>
+<tr><td>The address is already in use</td><td>The server may already run in another window. Otherwise, add <code>--port 8001</code>, and <code>--url http://127.0.0.1:8001/v1</code> when you ask</td></tr>
+<tr><td><code>the server is busy</code></td><td>One request is running and one is waiting. Try again later</td></tr>
+<tr><td>It writes much more slowly than here</td><td>Connect the power supply, choose the Turbo mode, and close other programs that use the GPU</td></tr>
+</tbody></table></div>
+<p class="note">The server has no password. With its normal settings, only programs on the same computer can reach it. <a href="{{GITHUB}}/blob/main/docs/steps/21-openai-api.md">More about the server</a></p>
+
 <h2>How to read these numbers</h2>
 <p>Hardware: {{GPU}} with 24 GB, power supply connected, the laptop's Turbo mode, except for the point with Performance mode. Model: Qwen3.8-27B with INT4 weights. The engine calculates in FP32 when it writes, and rounds the inputs of the matrices to INT8 when it reads a prompt. llama.cpp rounds them in both cases.</p>
 <p>The step chart and the energy chart use 128 prompt tokens and 256 generated tokens. Speeds, times and energies are medians of at least five runs, and the power is an average. The energy chart has its own measurements, so its value without a limit is slightly different from the one at the top. Only the energy of the GPU is counted, not of the whole laptop. The newest result of the engine is from {{DATE}}.</p>
@@ -132,6 +173,23 @@ for (const button of document.querySelectorAll("button[data-panel]")) {
       document.getElementById(other.dataset.panel).hidden = !chosen;
     }
   });
+}
+
+for (const block of navigator.clipboard ? document.querySelectorAll(".code") : []) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "copy";
+  button.textContent = "Copy";
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(block.querySelector("code").textContent);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Not copied";
+    }
+    setTimeout(() => { button.textContent = "Copy"; }, 1500);
+  });
+  block.append(button);
 }
 
 const tip = document.getElementById("tip");
