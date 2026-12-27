@@ -1,6 +1,6 @@
 # Step 24: Results page and README
 
-**Task:** 24 · **PR:** PRLINK · **Previous step:** [23, Speed and energy](23-energy-study.md)
+**Task:** 24 · **PR:** [#33](https://github.com/skycrane98/llm-inference/pull/33) · **Previous step:** [23, Speed and energy](23-energy-study.md)
 
 ## In short
 
