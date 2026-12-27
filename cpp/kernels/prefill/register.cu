@@ -59,6 +59,18 @@ void register_prefill(KernelRegistry& registry) {
                    {"out", DType::kF32, kOut}},
                   {"l2_eps", "norm_eps"},
                   state_steps_simple});
+    registry.add({"state_chunks",
+                  "simple",
+                  {{"memory", DType::kF32, kInOut},
+                   {"active", DType::kF32, kIn},
+                   {"projected", DType::kF32, kIn},
+                   {"a_log", DType::kBF16, kIn},
+                   {"dt_bias", DType::kBF16, kIn},
+                   {"norm_weight", DType::kBF16, kIn},
+                   {"matrices", DType::kF32, kOut},
+                   {"out", DType::kF32, kOut}},
+                  {"l2_eps", "norm_eps"},
+                  state_chunks_simple});
     registry.add({"attention_prepare_batch",
                   "simple",
                   {{"projected", DType::kF32, kIn},

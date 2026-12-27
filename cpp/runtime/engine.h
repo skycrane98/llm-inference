@@ -45,6 +45,8 @@ struct EngineSettings {
     bool batch_prompts = false;
     // Round the inputs of the matrices to INT8 while doing that.
     bool round_prompt_inputs = false;
+    // Update DeltaNet's table for 64 prompt tokens at once.
+    bool chunk_deltanet = false;
 };
 
 enum class StopReason { kMaxTokens, kStopToken, kCallback, kContextFull };
@@ -196,6 +198,7 @@ class Engine {
         std::size_t tokens = 0;  // how many fit
         Tensor x, normed, change, projected, active, gated;
         Tensor rounded, input_scales, starts;  // see round_inputs
+        Tensor chunk_matrices;                 // see state_chunks
     } batch_;
     Tensor scores_on_gpu_;
 
