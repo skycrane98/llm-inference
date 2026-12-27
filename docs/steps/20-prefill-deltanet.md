@@ -4,7 +4,7 @@
 
 ## In short
 
-After step 19, the DeltaNet layers still went through a prompt one token after the other. With some algebra, 64 tokens become a few matrix products. This part is now 4.2 times faster. The engine reads a prompt of 4,096 tokens at 778 instead of 689 tokens per second.
+After step 19, the DeltaNet layers still went through a prompt one token after the other. With some algebra, 64 tokens become a few matrix products. This part is now 4.5 times faster. The engine reads a prompt of 4,096 tokens at 780 instead of 689 tokens per second.
 
 ## The problem
 
@@ -89,13 +89,15 @@ W = |  0.5     0   |        0.5 · 15                = 7.5
 found = D · query @ S(0) + R @ correction        R(t,i) = D(t)/D(i) · (query(t) · key(i))
 ```
 
+Here i goes up to t itself, because a token can find what it has just written. For `A`, i stops before t.
+
 ### Why this is faster
 
 - `W` and `R` do not depend on the table. So they are calculated for all chunks of a batch **at the same time**.
 - Only `S(0)` must wait for the chunk before. The remaining work is five matrix products per chunk.
 - The columns of the table never need each other. So four blocks share each head, with 32 columns each. This gives work to all core clusters.
 
-The number of multiplications stays about the same. They are only in a form that the GPU can do well: one thread calculates a small tile of the result alone, as in step 19.
+There are slightly more multiplications than before, because of `A`, `W` and `R`. But they are in a form that the GPU can do well: one thread calculates a small tile of the result alone, as in step 19.
 
 ## Code walkthrough
 
@@ -103,7 +105,7 @@ The number of multiplications stays about the same. They are only in a form that
 
 **2. [`deltanet_chunks.cu`](../../cpp/kernels/prefill/deltanet_chunks.cu)** has three kernels:
 
-- `chunk_matrices_kernel` prepares `W`, `R` and the decays. The products of the decays are added up as logarithms. A quotient of two tiny numbers is then still exact. For `W`, each thread solves one column alone, from top to bottom.
+- `chunk_matrices_kernel` prepares `W`, `R` and the decays. `D(t)/D(i)` is the product of the decays after token i, up to t. The kernel adds up their logarithms, and only these. For `W`, each thread solves one column alone, from top to bottom.
 - `state_chunks_kernel` goes through the chunks. Its table stays in shared memory until the end.
 - `gated_norm_kernel` normalizes the answers and applies the gate. This needs all columns of a head, so it comes afterwards.
 
@@ -167,14 +169,16 @@ Median of five runs with 256 generated tokens each:
 
 | Prompt | Measurement | Before (step 19) | After | llama.cpp |
 |---|---|---|---|---|
-| 128 | Prompt tokens per second | [570](../../results/19-cuda-Qwen3.8-27B-INT4-int4-128-20261226-152005.json) | [**642**](../../results/20-cuda-Qwen3.8-27B-INT4-int4-128-20261226-155104.json) | 1,459 |
+| 128 | Prompt tokens per second | [570](../../results/19-cuda-Qwen3.8-27B-INT4-int4-128-20261226-152005.json) | [**645**](../../results/20-cuda-Qwen3.8-27B-INT4-int4-128-20261226-160928.json) | 1,459 |
 | | First token after | 0.25 s | 0.22 s | 0.11 s |
-| 4,096 | Prompt tokens per second | [689](../../results/19-cuda-Qwen3.8-27B-INT4-int4-4096-20261226-152050.json) | [**778**](../../results/20-cuda-Qwen3.8-27B-INT4-int4-4096-20261226-155149.json) | 1,946 |
+| 4,096 | Prompt tokens per second | [689](../../results/19-cuda-Qwen3.8-27B-INT4-int4-4096-20261226-152050.json) | [**780**](../../results/20-cuda-Qwen3.8-27B-INT4-int4-4096-20261226-161014.json) | 1,946 |
 | | First token after | 6.0 s | 5.3 s | 2.1 s |
-| 32,768 | Prompt tokens per second | [533](../../results/19-cuda-Qwen3.8-27B-INT4-int4-32768-20261226-152212.json) | [**588**](../../results/20-cuda-Qwen3.8-27B-INT4-int4-32768-20261226-155307.json) | 1,663 |
-| | First token after | 61.5 s | 55.8 s | 19.7 s |
+| 32,768 | Prompt tokens per second | [533](../../results/19-cuda-Qwen3.8-27B-INT4-int4-32768-20261226-152212.json) | [**585**](../../results/20-cuda-Qwen3.8-27B-INT4-int4-32768-20261226-161132.json) | 1,663 |
+| | First token after | 61.5 s | 56.0 s | 19.7 s |
 
-The speed of generating does not change: 41.7, 39.5 and 32.9 tokens per second.
+The speed of generating does not change: 41.7, 39.7 and 32.9 tokens per second.
+
+The three other files of this step in `results/` belong to a first version of the kernel, see "What we learned". It was equally fast.
 
 ### Where the time goes
 
@@ -182,27 +186,29 @@ Microseconds per prompt token inside the engine, from `measure_timeline.py --pro
 
 | Part | 4,096 tokens, before | After | 32,768 tokens, before | After |
 |---|---|---|---|---|
-| All matrices | 1,101 | 1,173 (84%) | 1,054 | 1,096 (62%) |
+| All matrices | 1,101 | 1,108 (84%) | 1,054 | 1,083 (62%) |
 | Attention | 66 | 71 (5%) | 507 | 534 (30%) |
-| DeltaNet table | 331 | **78** (6%) | 314 | **73** (4%) |
-| Everything else, with the gaps | 73 | 79 (6%) | 70 | 74 (4%) |
-| Total | 1,571 | 1,401 | 1,945 | 1,777 |
-
-The other parts did not change, but took 4 to 8% longer in these runs. We do not know why. The clock of this laptop's GPU varies from run to run.
+| DeltaNet table | 331 | **73** (6%) | 314 | **72** (4%) |
+| Everything else, with the gaps | 73 | 73 (6%) | 70 | 72 (4%) |
+| Total | 1,571 | 1,325 | 1,945 | 1,761 |
 
 ### Correctness
 
 | Check | Result |
 |---|---|
 | PyTorch: chunks against one token after the other, in FP64 | Difference below 10⁻¹² |
-| Kernels against the ones from step 19: 1 to 150 tokens, four table sizes, slow to very fast forgetting | Error at most 0.00005 (the limit) |
-| 27B in FP32, 1,100 tokens at once against one at a time | Error of the scores 0.0002, limit 0.005 |
-| 27B with INT8 inputs, saved prompt | Error of the scores 0.0194, limit 0.03. The next 32 tokens are the same |
-| Perplexity on WikiText-2, INT8 against FP32 one at a time | 5.774 against 5.771 (+0.04%, standard error 0.14%) |
+| Kernels against the ones from step 19: 1 to 150 tokens, four table sizes, slow, fast and mixed forgetting | All errors below the limit of 0.00005 |
+| 27B in FP32, 1,100 tokens at once against one at a time | Error of the scores 0.00016, limit 0.005 |
+| 27B in FP32, saved prompt of 64 tokens | Error of the scores 0.000019, limit 0.005 |
+| 27B with INT8 inputs, saved prompt | Error of the scores 0.0145, limit 0.03. The next 32 tokens are the same |
+| Perplexity on WikiText-2, INT8 against FP32 one at a time | 5.771 against 5.771 (+0.00%, standard error 0.14%) |
+
+The perplexity is measured with 10 tokens at once, so its chunks are never full. Full chunks, and several in a row, are covered by the kernel tests and the prompts of 64 and 1,100 tokens.
 
 ## What we learned
 
 - **"One after the other" is sometimes only a way of writing it.** The formulas look like a chain, but a chain of linear steps can be solved for a whole chunk.
+- **Two correct formulas can round differently.** Our first version calculated `D(t)/D(i)` as the difference of two sums, both from the start of the chunk. If some tokens forget very fast, both sums are large, and FP32 has no digits left for the slow decays after them. In a test made for this case, the table was wrong by 1.3%. All our tests had passed, because in them all tokens of a chunk forgot at about the same speed. A separate review found it. Now the error in this case is 0.000002.
 - **Prepare everything that does not depend on the state.** That part can use the whole GPU. Only the small rest has to wait.
 - **The matrices are the limit now.** They take 84% of the time with 4,096 tokens. llama.cpp is still 2.5 times faster there, so its matrix product must be much faster than ours.
 
@@ -223,7 +229,7 @@ The other parts did not change, but took 4 to 8% longer in these runs. We do not
 3. Why are the decays added up as logarithms?
    <details><summary>Answer</summary>
 
-   With fast forgetting, `D(t)` becomes so small that FP32 stores 0. Then `D(t) / D(i)` would be 0 / 0. As logarithms, it is a simple difference.
+   With fast forgetting, `D(t)` becomes so small that FP32 stores 0. Then `D(t) / D(i)` would be 0 / 0. With logarithms, the kernel only has to add up the decays between i and t.
    </details>
 
 4. Why not use one chunk of 512 tokens instead of 8 chunks of 64?
