@@ -3,12 +3,15 @@
 import secrets
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from time import perf_counter
 from typing import Any, Protocol
 
 import jinja2
 
 from llm_inference.api import Engine, SamplingParams, StopReason
+from llm_inference.energy.meter import EnergyMeter, Usage
+from llm_inference.server.metrics import Metrics
 from llm_inference.server.protocol import ApiError, ChatRequest
 from llm_inference.server.text import Piece, ReplyText
 
@@ -45,6 +48,7 @@ class Job:
     sampling: SamplingParams
     stop: list[str]
     reasoning: bool  # the reply starts with reasoning
+    arrived: float = field(default_factory=perf_counter)
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,7 @@ class Result:
     prompt_tokens: int
     completion_tokens: int
     reasoning_tokens: int
+    usage: Usage
 
 
 class Chat:
@@ -65,8 +70,11 @@ class Chat:
         model: str,
         max_context: int,
         defaults: Defaults,
+        meter: EnergyMeter | None = None,
     ) -> None:
         self.model = model
+        self.meter = meter or EnergyMeter()
+        self.metrics = Metrics()
         self._engine = engine
         self._tokenizer = tokenizer
         self._max_context = max_context
@@ -112,35 +120,44 @@ class Chat:
     ) -> Result | None:
         """Generate the reply. Returns None if it was cancelled."""
         text = ReplyText(self._decode, job.reasoning, job.stop)
-        generated = reasoning_tokens = 0
+        added = generated = reasoning_tokens = 0
+        first_token: float | None = None
+        outcome = "error"
+        measurement = self.meter.start()
 
         def send(piece: Piece) -> None:
             if piece != Piece():
                 on_piece(piece)
 
         def on_token(token: int) -> bool:
-            nonlocal generated, reasoning_tokens
+            nonlocal first_token, generated, reasoning_tokens
+            first_token = first_token or perf_counter() - job.arrived
             generated += 1
             reasoning_tokens += text.in_reasoning
             send(text.add(token))
             return not (text.stopped or cancelled.is_set())
 
-        self._engine.reset()
-        for start in range(0, len(job.prompt), _PROMPT_PART):
+        try:
+            self._engine.reset()
+            while added < len(job.prompt):
+                if cancelled.is_set():
+                    outcome = "cancelled"
+                    return None
+                part = job.prompt[added : added + _PROMPT_PART]
+                self._engine.prefill(part)
+                added += len(part)
+            measurement.prompt_done()
+            reason = self._engine.decode(job.max_tokens, job.sampling, on_token)
+            usage = measurement.stop()
             if cancelled.is_set():
+                outcome = "cancelled"
                 return None
-            self._engine.prefill(job.prompt[start : start + _PROMPT_PART])
-        reason = self._engine.decode(job.max_tokens, job.sampling, on_token)
-        if cancelled.is_set():
-            return None
-        send(text.finish())
-        at_the_end = reason is StopReason.STOP_TOKEN or text.stopped
-        return Result(
-            finish_reason="stop" if at_the_end else "length",
-            prompt_tokens=len(job.prompt),
-            completion_tokens=generated,
-            reasoning_tokens=reasoning_tokens,
-        )
+            send(text.finish())
+            outcome = "stop" if reason is StopReason.STOP_TOKEN or text.stopped else "length"
+            return Result(outcome, len(job.prompt), generated, reasoning_tokens, usage)
+        finally:
+            usage, total = measurement.stop(), perf_counter() - job.arrived
+            self.metrics.add(outcome, added, generated, usage, first_token, total)
 
     def _decode(self, tokens: Sequence[int]) -> str:
         return self._tokenizer.decode(tokens, skip_special_tokens=True)

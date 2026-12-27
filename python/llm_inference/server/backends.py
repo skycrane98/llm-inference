@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from llm_inference.api import FakeEngine
+from llm_inference.energy.gpu import measure_idle_watts, open_gpu
+from llm_inference.energy.meter import EnergyMeter
 from llm_inference.server.chat import Chat, Defaults
 
 BACKENDS = ("fake", "cuda", "reference")
@@ -56,6 +58,10 @@ def load_chat(backend: str, model: str, max_context: int) -> Chat:
     model_dir = Path(os.environ["ENGINE_MODELS_DIR"]) / model
     if not model_dir.is_dir():
         raise SystemExit(f"{model_dir} does not exist")
+    gpu = open_gpu()
+    if gpu is None:
+        print("NVIDIA's driver library NVML is not available: replies will not show their energy.")
+    meter = EnergyMeter(gpu, measure_idle_watts(gpu) if gpu else None)
     if backend == "cuda":
         from llm_inference.cuda import CudaEngine
 
@@ -65,7 +71,8 @@ def load_chat(backend: str, model: str, max_context: int) -> Chat:
 
         engine = ReferenceEngine()
     engine.load(model_dir, max_context)
-    return Chat(engine, ChatTokenizer(model_dir), model, max_context, read_defaults(model_dir))
+    defaults = read_defaults(model_dir)
+    return Chat(engine, ChatTokenizer(model_dir), model, max_context, defaults, meter)
 
 
 def read_defaults(model_dir: Path) -> Defaults:
