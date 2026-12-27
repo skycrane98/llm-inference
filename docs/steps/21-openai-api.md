@@ -1,6 +1,6 @@
 # Step 21: OpenAI's chat API
 
-**Task:** 21 · **PR:** PRLINK · **Previous step:** [20, DeltaNet in chunks](20-prefill-deltanet.md)
+**Task:** 21 · **PR:** [#30](https://github.com/skycrane98/llm-inference/pull/30) · **Previous step:** [20, DeltaNet in chunks](20-prefill-deltanet.md)
 
 ## In short
 
