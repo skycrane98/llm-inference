@@ -3,6 +3,7 @@
 import http.client
 import json
 import socket
+import struct
 import threading
 import time
 from contextlib import contextmanager
@@ -12,7 +13,7 @@ import pytest
 import uvicorn
 
 from llm_inference.api import SamplingParams
-from llm_inference.server.__main__ import LOCAL_NAMES
+from llm_inference.server.__main__ import EVENT_LOOP, LOCAL_NAMES
 from llm_inference.server.app import create_app
 from llm_inference.server.backends import ByteTokenizer, FakeChatEngine, load_chat, read_defaults
 from llm_inference.server.chat import Chat, Defaults
@@ -66,7 +67,11 @@ class SlowEngine(FakeChatEngine):
 @contextmanager
 def serve(chat: Chat):
     config = uvicorn.Config(
-        create_app(chat, LOCAL_NAMES), port=0, log_level="error", timeout_graceful_shutdown=1
+        create_app(chat, LOCAL_NAMES),
+        port=0,
+        loop=EVENT_LOOP,
+        log_config=None,  # so that pytest sees the messages
+        timeout_graceful_shutdown=1,
     )
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run)
@@ -229,8 +234,8 @@ def test_a_long_prompt_is_added_in_parts(slow):
 # --- One engine, several clients ---
 
 
-def open_stream(port: int) -> socket.socket:
-    body = json.dumps({"model": "fake", "messages": HI, "stream": True})
+def open_stream(port: int, stream: bool = True) -> socket.socket:
+    body = json.dumps({"model": "fake", "messages": HI, "stream": stream})
     connection = socket.create_connection(("127.0.0.1", port))
     head = f"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(body)}"
     connection.sendall(f"{head}\r\nContent-Type: application/json\r\n\r\n{body}".encode())
@@ -294,28 +299,45 @@ def test_a_client_that_leaves_while_waiting_makes_room(slow):
     third.close()
 
 
-def test_an_error_in_the_engine_does_not_stop_the_server(slow):
+def test_an_error_in_the_engine_does_not_stop_the_server(slow, caplog):
     engine, port = slow
     engine.may_continue.set()
     engine.fail = True
     status, body = post(port, {"model": "fake", "messages": HI})
     assert status == 500
     assert "out of memory" in body["error"]["message"]
+    assert "RuntimeError: out of memory" in caplog.text  # with the place, for the developer
+    caplog.clear()
     with pytest.raises(openai.APIError, match="out of memory"):
         list(client(port).chat.completions.create(model="fake", messages=HI, stream=True))
+    assert "RuntimeError: out of memory" in caplog.text
     engine.fail = False
     assert post(port, {"model": "fake", "messages": HI})[0] == 200
 
 
-def test_the_server_stops_while_a_reply_is_generated():
+@pytest.mark.parametrize("stream", [True, False])
+def test_the_server_stops_while_requests_run_and_wait(stream, caplog):
     engine = SlowEngine()
     engine.load(None, 100_000)
     chat = Chat(engine, ByteTokenizer(), "fake", 100_000, Defaults())
     with serve(chat) as port:
-        connection = open_stream(port)
+        connections = [open_stream(port, stream)]
         assert engine.generating.wait(5)
+        connections.append(open_stream(port, stream))
+        time.sleep(0.5)
     assert engine.stopped.is_set()
-    connection.close()
+    assert "Traceback" not in caplog.text  # it would look like a crash
+    for connection in connections:
+        connection.close()
+
+
+def test_connections_that_break_off_do_not_stop_the_server(port):
+    """On Windows, Python's usual event loop would stop listening after some of them."""
+    for _ in range(1500):
+        connection = socket.create_connection(("127.0.0.1", port), 3)
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))
+        connection.close()  # with these settings, this is not a normal goodbye
+    assert [model.id for model in client(port).models.list()] == ["fake"]
 
 
 # --- Requests that cannot be answered ---
@@ -340,6 +362,7 @@ def test_the_server_stops_while_a_reply_is_generated():
         ({"stream_options": {"include_usage": True}}, None, "needs stream=true"),
         ({"chat_template_kwargs": {"x": 1}}, "chat_template_kwargs.x", "does not support"),
         ({"stop": 5}, "stop", "valid string"),
+        ({"stream": "yes"}, "stream", "stream: Input should be a valid boolean"),
         ({"user": "me"}, "user", "does not support the field 'user'"),
         (
             {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": "x"}]}]},
@@ -361,9 +384,39 @@ def test_a_wrong_request_gets_a_clear_error(port, change, param, message):
     assert body["error"]["type"] == "invalid_request_error"
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"messages": [{"role": "user", "content": "x\ud83e"}]},
+        {"messages": [{"role": "user", "content": [{"type": "text", "text": "\ud83e"}]}]},
+        {"model": "\ud83e"},
+        {"stop": "\ud83e"},
+        {"stop": ["a", "\ud83e"]},
+        {"\ud83e": 1},
+    ],
+)
+def test_half_an_emoji_gets_a_clear_error(port, change):
+    """JSON allows it, and a client that cuts a text at the wrong place can send it."""
+    status, body = post(port, {"model": "fake", "messages": HI} | change)
+    assert status == 400
+    assert body["error"]["type"] == "invalid_request_error"
+
+
+def test_an_error_in_the_server_has_the_same_format(slow, monkeypatch):
+    engine, port = slow
+    engine.may_continue.set()
+    monkeypatch.setattr(Chat, "prepare", lambda *_: 1 / 0)
+    status, body = post(port, {"model": "fake", "messages": HI})
+    assert status == 500
+    assert body["error"]["type"] == "server_error"
+
+
 def test_fields_that_change_nothing_are_accepted(port):
     neutral = {"n": 1, "logprobs": False, "presence_penalty": 0, "frequency_penalty": 0.0}
-    assert post(port, {"model": "fake", "messages": HI, "stop": None} | neutral)[0] == 200
+    assert (
+        post(port, {"model": "fake", "messages": HI, "stop": None, "stream": None} | neutral)[0]
+        == 200
+    )
 
 
 def test_other_errors(port):

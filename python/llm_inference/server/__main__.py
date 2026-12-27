@@ -11,6 +11,9 @@ import uvicorn
 from llm_inference.server.app import create_app
 from llm_inference.server.backends import BACKENDS, load_chat
 
+# Python's usual event loop on Windows stops listening if a client breaks off its connection at a
+# bad moment. The server would then run on, but nobody could reach it. This one keeps listening.
+EVENT_LOOP = "asyncio:SelectorEventLoop"
 LOCAL_NAMES = ["localhost", "127.0.0.1", "[::1]"]
 
 
@@ -38,7 +41,7 @@ def main() -> None:
     local = args.host in ("127.0.0.1", "localhost", "::1")
     app = create_app(chat, allowed_hosts=LOCAL_NAMES if local else ["*"])
     # Ctrl+C ends the server after this time, even if a client is still connected.
-    uvicorn.run(app, host=args.host, port=args.port, timeout_graceful_shutdown=2)
+    uvicorn.run(app, host=args.host, port=args.port, loop=EVENT_LOOP, timeout_graceful_shutdown=2)
 
 
 if __name__ == "__main__":

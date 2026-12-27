@@ -14,13 +14,18 @@ class Piece:
 
 
 class _Decoder:
-    """A character can consist of several tokens. This returns it when it is complete."""
+    """A character can consist of several tokens. This returns it when it is complete.
+
+    A token can also have the end of one character and the start of the next. So the text may end in
+    the middle of a character many times in a row, although all of it is valid.
+    """
 
     def __init__(self, decode: Callable[[Sequence[int]], str]) -> None:
         self._decode = decode
         self._tokens: list[int] = []
         self._start = 0  # some tokens before the new ones: the text of a token depends on them
-        self._done = 0  # tokens whose text was returned
+        self._done = 0  # tokens whose text was returned completely
+        self._sent = 0  # characters returned after that
 
     def add(self, token: int) -> str:
         self._tokens.append(token)
@@ -31,13 +36,15 @@ class _Decoder:
 
     def _new_text(self, last: bool) -> str:
         before = self._decode(self._tokens[self._start : self._done])
-        text = self._decode(self._tokens[self._start :])
-        # A character has at most 4 bytes, so with more tokens it will never be complete.
-        waiting = len(self._tokens) - self._done
-        if text.endswith(_UNFINISHED) and waiting <= 4 and not last:
-            return ""
-        self._start, self._done = self._done, len(self._tokens)
-        return text[len(before) :]
+        text = self._decode(self._tokens[self._start :])[len(before) :]
+        if text.endswith(_UNFINISHED) and not last:
+            # Only the last character can still change.
+            new = text[self._sent : -1]
+            self._sent = len(text) - 1
+            return new
+        new = text[self._sent :]
+        self._start, self._done, self._sent = self._done, len(self._tokens), 0
+        return new
 
 
 class ReplyText:

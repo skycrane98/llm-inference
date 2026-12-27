@@ -6,7 +6,7 @@ it works.
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 
 class ApiError(Exception):
@@ -22,7 +22,22 @@ class ApiError(Exception):
     ) -> None:
         super().__init__(message)
         self.status = status
+        # Names from a request appear in messages, and not all can be sent: see _check_text.
+        message = message.encode(errors="replace").decode()
+        param = param and param.encode(errors="replace").decode()
         self.body = {"error": {"message": message, "type": kind, "param": param, "code": code}}
+
+
+def _check_text(text: str) -> str:
+    """JSON can contain half an emoji, for example if a client cut a text in the middle of it."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        raise ValueError("the text has an incomplete character") from None
+    return text
+
+
+Text = Annotated[str, AfterValidator(_check_text)]
 
 
 class _Strict(BaseModel):
@@ -32,14 +47,14 @@ class _Strict(BaseModel):
 
 class TextPart(_Strict):
     type: Literal["text"]
-    text: str
+    text: Text
 
 
 class Message(_Strict):
     role: Literal["system", "developer", "user", "assistant"]
-    content: str | list[TextPart]
+    content: Text | list[TextPart]
     # What the model thought before an earlier reply. The chat template can use it.
-    reasoning_content: str | None = None
+    reasoning_content: Text | None = None
 
     def for_template(self) -> dict[str, Any]:
         content = self.content
@@ -62,16 +77,16 @@ class TemplateOptions(_Strict):
 
 
 class ChatRequest(_Strict):
-    model: str
+    model: Text
     messages: Annotated[list[Message], Field(min_length=1)]
-    stream: bool = False
+    stream: bool | None = None
     stream_options: StreamOptions | None = None
     max_tokens: Annotated[int, Field(ge=1)] | None = None
     max_completion_tokens: Annotated[int, Field(ge=1)] | None = None  # the newer name
     temperature: Annotated[float, Field(ge=0, le=2)] | None = None
     top_p: Annotated[float, Field(gt=0, le=1)] | None = None
     seed: Annotated[int, Field(ge=-(2**63), lt=2**63)] | None = None
-    stop: str | list[str] | None = None
+    stop: Text | list[Text] | None = None
 
     # Not in OpenAI's API, but other servers use the same names.
     top_k: Annotated[int, Field(ge=0, lt=2**31)] | None = None
@@ -112,7 +127,9 @@ def explain(errors: list[dict[str, Any]]) -> ApiError:
         return ApiError("the request is not valid JSON")
     # The first part is always "body". The names of the types are of no use for a client.
     parts = [str(part) for part in error["loc"][1:]]
-    path = ".".join(part for part in parts if part != "str" and not part.startswith("list["))
+    path = ".".join(
+        part for part in parts if part != "str" and not part.startswith(("list[", "function-"))
+    )
     if not path and error["type"] == "model_attributes_type":
         return ApiError("the request must be a JSON object, with Content-Type: application/json")
     if error["type"] == "extra_forbidden":

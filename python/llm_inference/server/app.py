@@ -6,6 +6,7 @@ runs, one more can wait, and all others are turned away.
 
 import asyncio
 import json
+import logging
 import threading
 import time
 import uuid
@@ -19,11 +20,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from llm_inference.server.chat import Chat, Job, Result
 from llm_inference.server.protocol import ApiError, ChatRequest, explain
 from llm_inference.server.text import Piece
 
+_log = logging.getLogger("uvicorn.error")  # appears in the console
 _SECONDS_BETWEEN_CHECKS = 0.2  # whether the client is still there
 
 
@@ -65,6 +68,7 @@ class _Run:
             try:
                 put(chat.run(job, put, self.cancelled))
             except Exception as error:
+                _log.exception("The engine failed")
                 put(error)
 
         self.done = loop.run_in_executor(thread, work)
@@ -156,6 +160,29 @@ def _internal_error(error: Exception) -> ApiError:
     return ApiError(message, status=500, code="engine_error", kind="server_error")
 
 
+class _QuietStop:
+    """When the server stops, it cancels the requests that are left. Without this, the console would
+    show a long error for each of them, as if the server had crashed."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        started = False
+
+        async def watched_send(message: Message) -> None:
+            nonlocal started
+            started = True
+            await send(message)
+
+        try:
+            await self._app(scope, receive, watched_send)
+        except asyncio.CancelledError:
+            if not started:
+                error = ApiError("the server is stopping", status=503, kind="server_error")
+                await JSONResponse(error.body, error.status)(scope, receive, send)
+
+
 def create_app(chat: Chat, allowed_hosts: list[str]) -> FastAPI:
     turns, started = _Turns(), int(time.time())
     thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="engine")
@@ -173,6 +200,7 @@ def create_app(chat: Chat, allowed_hosts: list[str]) -> FastAPI:
     # Without this, a website that gives its own name the address 127.0.0.1 could use the server
     # from the user's browser.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+    app.add_middleware(_QuietStop)
 
     @app.exception_handler(ApiError)
     async def api_error(_: Request, error: ApiError) -> JSONResponse:
@@ -187,6 +215,11 @@ def create_app(chat: Chat, allowed_hosts: list[str]) -> FastAPI:
     async def http_error(request: Request, error: HTTPException) -> JSONResponse:
         message = f"{request.method} {request.url.path}: {error.detail}"
         return await api_error(request, ApiError(message, error.status_code))
+
+    @app.exception_handler(Exception)
+    async def unexpected(request: Request, _: Exception) -> JSONResponse:
+        message = "unexpected error, see the console of the server"
+        return await api_error(request, ApiError(message, status=500, kind="server_error"))
 
     model = {"id": chat.model, "object": "model", "created": started, "owned_by": "llm-inference"}
 

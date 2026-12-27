@@ -28,7 +28,7 @@ Without `stream`, the server answers once, when the reply is complete. With `str
 
 Three things make the pieces harder than "decode each token":
 
-**1. A character can have several tokens.** 🤖 has four bytes in UTF-8: `F0 9F A4 96`. If each byte is a token, the first three tokens have no text yet. The server waits until the character is complete.
+**1. A character can have several tokens.** 🤖 has four bytes in UTF-8: `F0 9F A4 96`. If each byte is a token, the first three tokens have no text yet. The server waits until the character is complete. A token can also have the end of one character and the start of the next.
 
 **2. The reasoning ends with a mark.** The model thinks first, then writes `</think>`, then the answer. Clients expect both in separate fields. The mark can be spread over several tokens, so after `</th` the server does not know yet if this is the mark or normal text.
 
@@ -87,6 +87,8 @@ The server has no password, so by default it listens on `127.0.0.1`. Only progra
 
 A website in the user's browser also runs on this computer. Its owner could let the site's name point to `127.0.0.1`, and the browser would then send its requests to our server. But the browser still sends the name of the site along. The server accepts only `localhost`, `127.0.0.1` and `[::1]` there.
 
+With another `--host`, such as `0.0.0.0`, other computers may reach the server. Then this check is off, and there is still no password.
+
 ## Run it yourself
 
 ### 1. With the fake engine
@@ -111,7 +113,7 @@ This script uses OpenAI's official Python client. Expected: one sentence of reas
 uv run pytest tests/server
 ```
 
-Expected: `62 passed` in about 10 seconds.
+Expected: `79 passed` in about 20 seconds.
 
 ### 3. With the 27B
 
@@ -136,16 +138,16 @@ Expected: the reasoning and the answer 391. Add `--no-thinking` for an answer wi
 
 ## Results
 
-These are short trial runs with the 27B through the server, each done once. They are no replacement for the benchmark.
+These are short trial runs with the 27B through the server, each done once. They are no replacement for the benchmark, and there is no file for them in `results/`. A small script with the official client measured them. The questions had fewer than 50 words. The speed counts the time from the first to the last piece of text, without the wait for the first.
 
 | Measurement | Result |
 |---|---|
 | Speed of a reply with 400 tokens, always the most likely token | 42.0 tokens per second |
-| The same with the model's own sampling settings | 41.5 tokens per second |
-| First text for a short question | 0.20 to 0.36 s |
+| The same with the model's own sampling settings | 41.6 tokens per second |
+| First text for a short question | 0.21 and 0.23 s |
 | The same `seed` twice | The same text |
-| Client leaves while the engine generates | A new short reply is complete after 0.38 s |
-| Client leaves during a prompt of about 27,000 tokens | A new short reply is complete after 2.52 s |
+| Client leaves while the engine generates | A new short reply is complete after 0.36 s |
+| Client leaves during a prompt of about 27,000 tokens | A new short reply is complete after 2.48 s |
 | GPU use two seconds after that | 0% |
 
 The [benchmark of step 20](20-prefill-deltanet.md#results) has 41.7 tokens per second, without a server. So the server costs no speed that we can see here.
@@ -155,6 +157,8 @@ In the tests with the fake engine, the official client works with and without st
 ## What we learned
 
 - **A prompt cannot be cancelled at once.** After 27,000 tokens, the next client waited 2.5 seconds. The engine first finishes its part of 2,048 tokens. Smaller parts would react faster. We kept them for now.
+- **A server can be alive and deaf.** On Windows, Python's usual event loop stops listening if a client breaks off its connection at a bad moment. The model stays loaded, but nobody can connect any more. A separate review found this after 54 broken connections in one try and 238 in another. We now use Python's other event loop, and a test breaks off 1,500 connections.
+- **"More than four tokens cannot be one character" was wrong.** Our first version gave up waiting after four tokens, because a character has at most four bytes. But when each token has parts of two characters, the text ends in the middle of a character many times in a row. The review found 2 wrong texts in 10,000 with random Korean characters. Now only the last, unfinished character waits. Of 140,000 random texts with the model's tokenizer, all are right.
 - **The automatic error messages were confusing.** Our library for checking requests tries each allowed type and reports an error for each. For an image in a message, the first error said that the content must be a text. Now the server reports the error that lies deepest in the request: the part has the wrong type.
 - **Try the example, not only the tests.** All tests passed, but the example script crashed at the 🤖 when its output did not go to a console. Windows then uses an old character set without it. Now the script prints `?` in this case.
 

@@ -35,6 +35,34 @@ def test_bytes_that_never_become_a_character_do_not_block_the_reply():
     assert text == "\ufffd" * 6 + "abc"
 
 
+def in_parts(data: bytes, sizes: list[int]) -> str:
+    """Tokens of several bytes, which do not end where a character ends."""
+    tokens = []
+    while data:
+        size = sizes[len(tokens) % len(sizes)]
+        tokens.append(data[:size])
+        data = data[size:]
+    reply = ReplyText(
+        lambda chosen: b"".join(tokens[i] for i in chosen).decode(errors="replace"), False, ()
+    )
+    return "".join(reply.add(i).content for i in range(len(tokens))) + reply.finish().content
+
+
+@pytest.mark.parametrize("sizes", [[2, 3], [1, 3], [4, 2], [2], [5, 1, 3]])
+def test_tokens_that_contain_parts_of_two_characters(sizes):
+    text = "왒웼듄깡홤휠킄촬쥪🤖é漢字🤖🤖a" * 5
+    assert in_parts(text.encode(), sizes) == text
+
+
+def test_invalid_bytes_do_not_destroy_the_next_character():
+    data = bytes([0x80] * 4) + "🤖ok".encode()
+    assert in_parts(data, [1]) == "\ufffd" * 4 + "🤖ok"
+
+
+def test_an_unfinished_character_at_the_end_is_shown_as_such():
+    assert in_parts("a🤖".encode()[:-1], [1]) == "a\ufffd"
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
