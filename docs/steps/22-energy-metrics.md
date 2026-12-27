@@ -1,6 +1,6 @@
 # Step 22: The energy of a request, and `/metrics`
 
-**Task:** 22 · **PR:** PRLINK · **Previous step:** [21, OpenAI's chat API](21-openai-api.md)
+**Task:** 22 · **PR:** [#31](https://github.com/skycrane98/llm-inference/pull/31) · **Previous step:** [21, OpenAI's chat API](21-openai-api.md)
 
 ## In short
 
