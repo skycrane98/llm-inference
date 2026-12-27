@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 444" width="720" height="444" role="img" aria-label="Writing speed of each version">
+<style>
+  text { font: 13px system-ui, sans-serif; fill: #666666 }
+  .title { font-size: 16px; font-weight: 600; fill: #191919 }
+  .label { fill: #191919 }
+  .surface { fill: #ffffff }
+  .ours { fill: #257de0 }
+  .llama { fill: #f47230 }
+  @media (prefers-color-scheme: dark) {
+    text { fill: #9c9c9c }
+    .title, .label { fill: #efefef }
+    .surface { fill: #191919 }
+    .ours { fill: #338ced }
+    .llama { fill: #e76624 }
+  }
+</style>
+<rect class="surface" width="720" height="444"/>
+<text class="title" x="16" y="26">Generated tokens per second, by version</text>
+<text x="16" y="46">Qwen3.8-27B-INT4, GeForce RTX 5090 Laptop GPU, 128 prompt tokens, 256 generated</text>
+<text class="label" x="240" y="85" text-anchor="end">First complete engine</text>
+<rect class="ours" x="250" y="72" width="37.2" height="17" rx="3"/>
+<text class="label" x="295.2" y="85">4.7</text>
+<text class="label" x="240" y="115" text-anchor="end">Read the weights in wide blocks</text>
+<rect class="ours" x="250" y="102" width="119.4" height="17" rx="3"/>
+<text class="label" x="377.4" y="115">15.1</text>
+<text class="label" x="240" y="145" text-anchor="end">Norm with many threads</text>
+<rect class="ours" x="250" y="132" width="221.9" height="17" rx="3"/>
+<text class="label" x="479.9" y="145">28.0</text>
+<text class="label" x="240" y="175" text-anchor="end">Merge matrices with the same input</text>
+<rect class="ours" x="250" y="162" width="245.0" height="17" rx="3"/>
+<text class="label" x="503.0" y="175">30.9</text>
+<text class="label" x="240" y="205" text-anchor="end">DeltaNet in two kernels</text>
+<rect class="ours" x="250" y="192" width="298.6" height="17" rx="3"/>
+<text class="label" x="556.6" y="205">37.7</text>
+<text class="label" x="240" y="235" text-anchor="end">Attention in three kernels</text>
+<rect class="ours" x="250" y="222" width="311.4" height="17" rx="3"/>
+<text class="label" x="569.4" y="235">39.3</text>
+<text class="label" x="240" y="265" text-anchor="end">Start all kernels with one call</text>
+<rect class="ours" x="250" y="252" width="327.7" height="17" rx="3"/>
+<text class="label" x="585.7" y="265">41.4</text>
+<text class="label" x="240" y="295" text-anchor="end">Choose the token on the GPU</text>
+<rect class="ours" x="250" y="282" width="328.9" height="17" rx="3"/>
+<text class="label" x="586.9" y="295">41.5</text>
+<text class="label" x="240" y="325" text-anchor="end">Many prompt tokens at once</text>
+<rect class="ours" x="250" y="312" width="329.5" height="17" rx="3"/>
+<text class="label" x="587.5" y="325">41.6</text>
+<text class="label" x="240" y="355" text-anchor="end">Attention for long prompts</text>
+<rect class="ours" x="250" y="342" width="329.5" height="17" rx="3"/>
+<text class="label" x="587.5" y="355">41.6</text>
+<text class="label" x="240" y="385" text-anchor="end">DeltaNet for 64 tokens at once</text>
+<rect class="ours" x="250" y="372" width="330.6" height="17" rx="3"/>
+<text class="label" x="588.6" y="385">41.7</text>
+<text class="label" x="240" y="415" text-anchor="end">llama.cpp</text>
+<rect class="llama" x="250" y="402" width="400.0" height="17" rx="3"/>
+<text class="label" x="658.0" y="415">50.5</text>
+</svg>

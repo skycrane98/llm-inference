@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="A 27B language model on a laptop GPU, with CUDA kernels written for it: every optimization step, measured.">
+<title>A 27B model on a laptop GPU, step by step</title>
+<style>
+:root {
+  --surface: #ffffff; --card: #f7f7f7; --text: #191919; --quiet: #5f5f5f; --line: #e2e2e2;
+  --ours: #257de0; --llama: #f47230; --mode: #00b894; --link: #1757ac;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #191919; --card: #222222; --text: #efefef; --quiet: #a6a6a6; --line: #383838;
+    --ours: #338ced; --llama: #e76624; --mode: #00a888; --link: #84b9f3;
+  }
+}
+* { box-sizing: border-box }
+body {
+  margin: 0; background: var(--surface); color: var(--text);
+  font: 16px/1.55 system-ui, sans-serif;
+}
+main { max-width: 860px; margin: 0 auto; padding: 40px 20px 64px }
+h1 { font-size: clamp(26px, 5vw, 36px); line-height: 1.2; margin: 0 0 12px }
+h2 { font-size: 22px; margin: 56px 0 8px }
+h3 { font-size: 16px; margin: 0 }
+h4 { font-size: 13px; font-weight: 600; margin: 16px 0 4px }
+p { margin: 0 0 12px; max-width: 68ch }
+a { color: var(--link) }
+.note { color: var(--quiet); font-size: 14px }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 28px 0; padding: 0; list-style: none }
+.facts li, .card { background: var(--card); border-radius: 8px; padding: 16px }
+.facts strong { display: block; font-size: 28px; line-height: 1.2 }
+.facts span { color: var(--quiet); font-size: 14px }
+.choice { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 }
+button {
+  font: inherit; font-size: 14px; padding: 6px 14px; border-radius: 999px; cursor: pointer;
+  color: var(--text); background: transparent; border: 1px solid var(--quiet);
+}
+button[aria-pressed="true"] { background: var(--text); color: var(--surface); border-color: var(--text) }
+:focus-visible { outline: 2px solid var(--ours); outline-offset: 2px }
+.bars { list-style: none; margin: 0; padding: 0 }
+.bar { display: grid; grid-template-columns: 250px 1fr; gap: 12px; align-items: center; min-height: 32px; font-size: 14px }
+.track { display: flex; align-items: center; gap: 8px; padding-right: 64px; border-left: 1px solid var(--line) }
+.fill { height: 16px; min-width: 2px; flex: none; border-radius: 0 4px 4px 0; background: var(--ours) }
+.llama .fill { background: var(--llama) }
+.value { color: var(--text); text-decoration: none; white-space: nowrap; font-variant-numeric: tabular-nums }
+.value:hover { text-decoration: underline }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; margin-top: 16px }
+.card .bar { grid-template-columns: 84px 1fr; min-height: 24px; font-size: 13px }
+.card .fill { height: 12px }
+#plot { width: 100%; margin-top: 12px }
+#plot svg { display: block; width: 100%; overflow: visible }
+#plot text { font-size: 13px; fill: var(--quiet) }
+#plot .label { fill: var(--text) }
+#plot .grid { stroke: var(--line) }
+#plot .path { fill: none; stroke: var(--ours); stroke-width: 2 }
+#plot circle { stroke: var(--surface); stroke-width: 2; fill: var(--ours) }
+#plot circle.mode { fill: var(--mode) }
+.key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; background: var(--ours) }
+.entry { display: inline-block; margin-right: 12px }
+.key.second { background: var(--mode) }
+.scroll { overflow-x: auto }
+table { border-collapse: collapse; font-size: 14px; margin: 8px 0 }
+th, td { text-align: left; padding: 6px 16px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap }
+summary { cursor: pointer; font-size: 14px }
+.wrap td { white-space: normal; vertical-align: top; min-width: 150px }
+#run ~ h3 { margin: 24px 0 4px }
+code { font: 0.9em ui-monospace, Consolas, monospace; overflow-wrap: anywhere }
+.code { position: relative; margin: 0 0 12px }
+pre { margin: 0; padding: 14px 80px 14px 16px; overflow-x: auto; background: var(--card); border-radius: 8px }
+pre code { font-size: 13px; overflow-wrap: normal }
+.copy { position: absolute; top: 8px; right: 8px; padding: 3px 10px; font-size: 12px; background: var(--surface) }
+#tip {
+  position: fixed; pointer-events: none; z-index: 1; max-width: 240px; padding: 6px 10px;
+  border-radius: 6px; background: var(--text); color: var(--surface); font-size: 13px;
+}
+footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--quiet); font-size: 14px }
+@media (max-width: 600px) {
+  .panel .bar { grid-template-columns: 1fr; gap: 0; padding: 4px 0 }
+  pre { padding: 44px 16px 14px }
+}
+</style>
+<noscript><style>
+  /* Without JavaScript, all views of the first chart are shown, and the energy chart is a table. */
+  .panel[hidden] { display: block; margin-top: 24px }
+  .choice, #plot, .points { display: none }
+</style></noscript>
+</head>
+<body>
+<main>
+<h1>A 27B language model on a laptop GPU, step by step</h1>
+<p>This inference engine runs Qwen3.8-27B on a single {{GPU}} with 24 GB, natively on Windows. Its CUDA kernels were written for this project, without a kernel library. Every optimization was measured and explained.</p>
+<p><a href="#run">How to run it</a> · <a href="{{GITHUB}}">Code and guides on GitHub</a></p>
+
+<ul class="facts">
+<li><strong>{{SPEED}}</strong><span>tokens per second when writing, with a prompt of 128 tokens</span></li>
+<li><strong>{{FASTER}}×</strong><span>as fast as the first version, which wrote {{FIRST_SPEED}} tokens per second</span></li>
+<li><strong>{{SHARE}}</strong><span>of llama.cpp's writing speed with the same weights and prompt</span></li>
+<li><strong>{{JOULES}} J</strong><span>per generated token, with the prompt. The first version needed {{FIRST_JOULES}} J</span></li>
+</ul>
+
+<h2>What each step achieved</h2>
+<p>To write one token, the engine must read all weights in the GPU's memory once. Only the word table is somewhere else, in the computer's normal memory. The memory therefore sets a limit for the speed. The engine now uses {{BANDWIDTH}} of what the memory can deliver.</p>
+<p class="note">Select a name to read how the step works, or a number to see its result file.</p>
+<div class="choice" role="group" aria-label="What the chart shows">{{BUTTONS}}</div>
+{{VERSIONS}}
+
+<h2>Compared with llama.cpp</h2>
+<p>llama.cpp is a widely used and much more general engine. With a short prompt, it writes {{LLAMA_SPEED}} tokens per second with the same weights on the same laptop. This engine reaches {{SHARE}} of that. It is much slower when reading a prompt: with 4,096 tokens, it reaches {{PROMPT_SHARE}}. {{LONGEST}}</p>
+<div class="cards">
+{{COMPARISON}}
+</div>
+
+<h2>Speed and energy</h2>
+<p>A GPU at full speed is not economical. If its clock is limited to 1,800 MHz, the engine keeps about {{ECO_SPEED}} of its writing speed and needs about {{ECO_JOULES}} of the energy per token. Reading a prompt suffers more: it keeps {{ECO_PROMPT}} of its speed. <a href="{{GITHUB}}/blob/main/docs/steps/23-energy-study.md">How this was measured</a></p>
+<p class="note points"><span class="entry"><span class="key"></span>Turbo mode with a limit for the GPU clock</span> <span class="entry"><span class="key second"></span>Performance mode</span><br>Joules per generated token, by speed. Lower and further right is better. The axes do not start at 0.</p>
+<div id="plot"></div>
+<details><summary>Show the numbers as a table</summary>
+<div class="scroll"><table><thead><tr><th>Setting</th><th>Tokens per second</th><th>Joules per token</th><th>Power</th></tr></thead><tbody>{{ENERGY_ROWS}}</tbody></table></div>
+</details>
+
+<h2 id="run">How to run it</h2>
+<p>You need Windows 11, an NVIDIA GPU of the RTX 50 series with 24 GB, and about 50 GB on the disk. The first time, <a href="{{GITHUB}}/blob/main/docs/steps/01-scaffold.md#run-it-yourself">build the engine</a>, then <a href="{{GITHUB}}/blob/main/docs/steps/06-int4-weights.md#run-it-yourself">download and convert the model</a>. After that, only these steps are left:</p>
+<h3>1. Start the server</h3>
+<p>Open PowerShell in the project's folder.</p>
+<div class="code"><pre><code>uv run python -m llm_inference.server --backend cuda</code></pre></div>
+<p>It is ready when it prints <code>Uvicorn running on http://127.0.0.1:8000</code>. Leave this window open.</p>
+<h3>2. Ask something</h3>
+<p>Use a second PowerShell window in the same folder. The model first shows its reasoning, then the answer.</p>
+<div class="code"><pre><code>uv run python -m llm_inference.server.example "What is 17 times 23?"</code></pre></div>
+<p>Add <code>--no-thinking</code> for a faster answer without reasoning, or <code>--max-tokens 8000</code> if a long answer is cut off. This command does not remember earlier questions.</p>
+<h3>3. Or use it from your own program</h3>
+<p>The server understands the chat API of OpenAI. Any program that lets you set the address can try it, with the address <code>http://127.0.0.1:8000/v1</code>, the model <code>Qwen3.8-27B-INT4</code> and any text as the key. In Python:</p>
+<div class="code"><pre><code>from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="unused")
+reply = client.chat.completions.create(
+    model="Qwen3.8-27B-INT4",
+    messages=[{"role": "user", "content": "Name three rivers in Europe."}],
+    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+)
+print(reply.choices[0].message.content)</code></pre></div>
+<p>To continue a conversation, send all earlier messages again. The engine then reads them again, so long conversations take longer to start.</p>
+<h3>4. Stop it</h3>
+<p>Press Ctrl+C in the server's window. Until then, the model fills most of the GPU's memory, so stop it before you start a game or another large program.</p>
+<h3>If something goes wrong</h3>
+<div class="scroll"><table class="wrap"><thead><tr><th>If you see</th><th>Do this</th></tr></thead><tbody>
+<tr><td><code>Set ENGINE_MODELS_DIR</code></td><td>Set it to the folder with the models, as in the guide for the model</td></tr>
+<tr><td>The address is already in use</td><td>The server may already run in another window. Otherwise, add <code>--port 8001</code>, and <code>--url http://127.0.0.1:8001/v1</code> when you ask</td></tr>
+<tr><td><code>the server is busy</code></td><td>One request is running and one is waiting. Try again later</td></tr>
+<tr><td>It writes much more slowly than here</td><td>Connect the power supply, choose the Turbo mode, and close other programs that use the GPU</td></tr>
+</tbody></table></div>
+<p class="note">The server has no password. With its normal settings, only programs on the same computer can reach it. <a href="{{GITHUB}}/blob/main/docs/steps/21-openai-api.md">More about the server</a></p>
+
+<h2>How to read these numbers</h2>
+<p>Hardware: {{GPU}} with 24 GB, power supply connected, the laptop's Turbo mode, except for the point with Performance mode. Model: Qwen3.8-27B with INT4 weights. The engine calculates in FP32 when it writes, and rounds the inputs of the matrices to INT8 when it reads a prompt. llama.cpp rounds them in both cases.</p>
+<p>The step chart and the energy chart use 128 prompt tokens and 256 generated tokens. Speeds, times and energies are medians of at least five runs, and the power is an average. The energy chart has its own measurements, so its value without a limit is slightly different from the one at the top. Only the energy of the GPU is counted, not of the whole laptop. The newest result of the engine is from {{DATE}}.</p>
+
+<footer>All numbers come from the <a href="{{GITHUB}}/tree/main/results">result files</a> in the repository.</footer>
+</main>
+<div id="tip" aria-hidden="true" hidden></div>
+<script>
+const points = {{ENERGY_DATA}};
+
+for (const button of document.querySelectorAll("button[data-panel]")) {
+  button.addEventListener("click", () => {
+    for (const other of document.querySelectorAll("button[data-panel]")) {
+      const chosen = other === button;
+      other.setAttribute("aria-pressed", chosen);
+      document.getElementById(other.dataset.panel).hidden = !chosen;
+    }
+  });
+}
+
+for (const block of navigator.clipboard ? document.querySelectorAll(".code") : []) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "copy";
+  button.textContent = "Copy";
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(block.querySelector("code").textContent);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Not copied";
+    }
+    setTimeout(() => { button.textContent = "Copy"; }, 1500);
+  });
+  block.append(button);
+}
+
+const tip = document.getElementById("tip");
+function showTip(event) {
+  const mark = event.target.closest("[data-tip]");
+  if (!mark) { tip.hidden = true; return; }
+  tip.textContent = mark.dataset.tip;
+  tip.hidden = false;
+  const at = mark.getBoundingClientRect();
+  const left = Math.min(at.left, innerWidth - tip.offsetWidth - 8);
+  const above = at.top - tip.offsetHeight - 6;
+  tip.style.left = `${Math.max(left, 8)}px`;
+  tip.style.top = `${above > 0 ? above : at.bottom + 6}px`;
+}
+document.addEventListener("pointerover", showTip);
+document.addEventListener("focusin", showTip);
+document.addEventListener("focusout", () => { tip.hidden = true; });
+addEventListener("scroll", () => { tip.hidden = true; }, { passive: true });
+
+// Drawn for the width of the screen, so that the text stays readable on a phone.
+function draw() {
+  const plot = document.getElementById("plot");
+  const width = plot.clientWidth, height = 340, left = 40, right = width - 12, top = 16, bottom = 290;
+  const x = (speed) => left + (right - left) * (speed - 15) / 30;
+  const y = (joules) => bottom - (bottom - top) * (joules - 3.2) / 1.4;
+  const parts = [];
+  for (let i = 0; i <= 7; i++) {
+    const joules = 3.2 + i * 0.2;
+    parts.push(`<line class="grid" x1="${left}" x2="${right}" y1="${y(joules)}" y2="${y(joules)}"/>`);
+    parts.push(`<text x="${left - 8}" y="${y(joules) + 4}" text-anchor="end">${joules.toFixed(1)}</text>`);
+  }
+  for (let speed = 15; speed <= 45; speed += width < 500 ? 10 : 5) {
+    parts.push(`<text x="${x(speed)}" y="${bottom + 20}" text-anchor="middle">${speed}</text>`);
+  }
+  parts.push(`<text x="${(left + right) / 2}" y="${bottom + 42}" text-anchor="middle">Generated tokens per second</text>`);
+  const line = points.filter((p) => !p.mode).map((p) => `${x(p.speed)},${y(p.joules)}`).join(" ");
+  parts.push(`<polyline class="path" points="${line}"/>`);
+  const labels = {
+    "Turbo mode": ["No limit", 0, -14, "middle"], "Performance mode": ["Performance", -12, 4, "end"],
+    "At most 1,800 MHz": ["1,800 MHz", 8, 20, "start"], "At most 700 MHz": ["700 MHz", 12, 4, "start"],
+  };
+  for (const p of points) {
+    const text = `${p.name}: ${p.speed.toFixed(1)} tokens per second, ${p.joules.toFixed(2)} J per token, ${p.watts} W`;
+    parts.push(`<circle class="${p.mode ? "mode" : ""}" cx="${x(p.speed)}" cy="${y(p.joules)}" r="6" tabindex="0" role="img" aria-label="${text}" data-tip="${text}"/>`);
+    if (labels[p.name]) {
+      const [name, dx, dy, anchor] = labels[p.name];
+      parts.push(`<text class="label" x="${x(p.speed) + dx}" y="${y(p.joules) + dy}" text-anchor="${anchor}">${name}</text>`);
+    }
+  }
+  plot.innerHTML = `<svg viewBox="0 0 ${width} ${height}" height="${height}">${parts.join("")}</svg>`;
+}
+draw();
+addEventListener("resize", draw);
+</script>
+</body>
+</html>
